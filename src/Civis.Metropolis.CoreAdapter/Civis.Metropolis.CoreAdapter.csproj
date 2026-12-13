@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>netstandard2.1;net8.0</TargetFrameworks>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>Civis.Metropolis.CoreAdapter</AssemblyName>
+    <RootNamespace>Civis.Metropolis.CoreAdapter</RootNamespace>
+    <Version>0.1.0</Version>
+
+    <!-- Default to local wsii-netstandard21-wt sibling worktree; overridable via -p:WsiiCoreProject=... or -p:WsiiCoreDll=... -->
+    <WsiiCoreProject Condition="'$(WsiiCoreProject)' == '' and Exists('..\..\..\wsii-netstandard21-wt\src\Wsii.Civis.Core\Wsii.Civis.Core.csproj')">..\..\..\wsii-netstandard21-wt\src\Wsii.Civis.Core\Wsii.Civis.Core.csproj</WsiiCoreProject>
+    <WsiiCoreProject Condition="'$(WsiiCoreProject)' == '' and Exists('C:\Users\koosh\CodeProjects\wsii-netstandard21-wt\src\Wsii.Civis.Core\Wsii.Civis.Core.csproj')">C:\Users\koosh\CodeProjects\wsii-netstandard21-wt\src\Wsii.Civis.Core\Wsii.Civis.Core.csproj</WsiiCoreProject>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(WsiiCoreDll)' != '' and Exists('$(WsiiCoreDll)')">
+    <Reference Include="Wsii.Civis.Core">
+      <HintPath>$(WsiiCoreDll)</HintPath>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup Condition="('$(WsiiCoreDll)' == '' or !Exists('$(WsiiCoreDll)')) and '$(WsiiCoreProject)' != '' and Exists('$(WsiiCoreProject)')">
+    <ProjectReference Include="$(WsiiCoreProject)" AdditionalProperties="Configuration=$(Configuration)" />
+  </ItemGroup>
+
+  <Target Name="CheckWsiiCoreReference" BeforeTargets="ResolveAssemblyReferences"
+          Condition="('$(WsiiCoreDll)' == '' or !Exists('$(WsiiCoreDll)')) and ('$(WsiiCoreProject)' == '' or !Exists('$(WsiiCoreProject)'))">
+    <Error Text="Wsii.Civis.Core reference not found. Set -p:WsiiCoreProject=&lt;path-to-Wsii.Civis.Core.csproj&gt; or -p:WsiiCoreDll=&lt;path-to-Wsii.Civis.Core.dll&gt;." />
+  </Target>
+</Project>

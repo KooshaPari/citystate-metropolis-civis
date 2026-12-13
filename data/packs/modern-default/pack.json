@@ -1,0 +1,218 @@
+{
+  "packId": "modern-default",
+  "displayName": "Civis Today's Modern Combined Arms",
+  "era": "cold_war_to_modern",
+  "schemaVersion": 1,
+  "workshopSafe": true,
+  "framingNote": "Fictional generic civic-defense and combined-arms archetypes suitable for Steam Workshop distribution.",
+  "overrideSeam": {
+    "allowUnitOverrides": true,
+    "allowPolityOverrides": true,
+    "overrideSearchRelativePath": "pack-override.json"
+  },
+  "units": [
+    {
+      "id": "mbt.vanguard_mk4",
+      "name": "Vanguard Mk.IV Main Battle Tank",
+      "category": "armor",
+      "domain": "land",
+      "eraTag": "modern",
+      "maxHealth": 1000,
+      "firepower": 880,
+      "rangeMeters": 2800,
+      "speedKph": 64,
+      "upkeepMinor": 45000,
+      "supplyConsumption": 14
+    },
+    {
+      "id": "mbt.bastion_m80",
+      "name": "Bastion M80 Legacy Tank",
+      "category": "armor",
+      "domain": "land",
+      "eraTag": "cold_war_late",
+      "maxHealth": 820,
+      "firepower": 700,
+      "rangeMeters": 2200,
+      "speedKph": 58,
+      "upkeepMinor": 28000,
+      "supplyConsumption": 12
+    },
+    {
+      "id": "ifv.lynx_30",
+      "name": "Lynx-30 Tracked IFV",
+      "category": "ifv",
+      "domain": "land",
+      "eraTag": "modern",
+      "maxHealth": 620,
+      "firepower": 460,
+      "rangeMeters": 1900,
+      "speedKph": 72,
+      "upkeepMinor": 26000,
+      "supplyConsumption": 10
+    },
+    {
+      "id": "ifv.strider_8x8",
+      "name": "Strider 8x8 Mechanized APC",
+      "category": "ifv",
+      "domain": "land",
+      "eraTag": "modern",
+      "maxHealth": 500,
+      "firepower": 320,
+      "rangeMeters": 1400,
+      "speedKph": 96,
+      "upkeepMinor": 19000,
+      "supplyConsumption": 8
+    },
+    {
+      "id": "arty.thunder_155",
+      "name": "Thunder-155 Self-Propelled Howitzer",
+      "category": "artillery",
+      "domain": "land",
+      "eraTag": "modern",
+      "maxHealth": 460,
+      "firepower": 940,
+      "rangeMeters": 9500,
+      "speedKph": 56,
+      "upkeepMinor": 38000,
+      "supplyConsumption": 18
+    },
+    {
+      "id": "arty.salvo_mlrs",
+      "name": "Salvo Guided Rocket Battery",
+      "category": "artillery",
+      "domain": "land",
+      "eraTag": "modern",
+      "maxHealth": 400,
+      "firepower": 1150,
+      "rangeMeters": 12000,
+      "speedKph": 78,
+      "upkeepMinor": 52000,
+      "supplyConsumption": 22
+    },
+    {
+      "id": "sam.aegis_lr",
+      "name": "Skyshield Long-Range SAM Battery",
+      "category": "sam_radar",
+      "domain": "land",
+      "eraTag": "modern",
+      "maxHealth": 420,
+      "firepower": 820,
+      "rangeMeters": 11000,
+      "speedKph": 48,
+      "upkeepMinor": 49000,
+      "supplyConsumption": 15
+    },
+    {
+      "id": "sam.dart_shorad",
+      "name": "Dart Mobile SHORAD & Counter-UAS",
+      "category": "sam_radar",
+      "domain": "land",
+      "eraTag": "modern",
+      "maxHealth": 480,
+      "firepower": 540,
+      "rangeMeters": 4200,
+      "speedKph": 74,
+      "upkeepMinor": 29000,
+      "supplyConsumption": 11
+    },
+    {
+      "id": "radar.horizon_3d",
+      "name": "Horizon-3D Air Surveillance Radar",
+      "category": "sam_radar",
+      "domain": "land",
+      "eraTag": "modern",
+      "maxHealth": 320,
+      "firepower": 0,
+      "rangeMeters": 16000,
+      "speedKph": 52,
+      "upkeepMinor": 24000,
+      "supplyConsumption": 9
+    },
+    {
+      "id": "uav.kestrel_isr",
+      "name": "Kestrel Long-Endurance Recon UAV",
+      "category": "uav_air",
+      "domain": "air",
+      "eraTag": "modern",
+      "maxHealth": 180,
+      "firepower": 120,
+      "rangeMeters": 8500,
+      "speedKph": 210,
+      "upkeepMinor": 16000,
+      "supplyConsumption": 5
+    },
+    {
+      "id": "uav.talon_ucav",
+      "name": "Talon Strike UCAV Flight",
+      "category": "uav_air",
+      "domain": "air",
+      "eraTag": "modern",
+      "maxHealth": 240,
+      "firepower": 740,
+      "rangeMeters": 6800,
+      "speedKph": 340,
+      "upkeepMinor": 35000,
+      "supplyConsumption": 11
+    },
+    {
+      "id": "naval.sentinel_opv",
+      "name": "Sentinel Littoral Patrol Craft",
+      "category": "naval",
+      "domain": "naval",
+      "eraTag": "modern",
+      "maxHealth": 920,
+      "firepower": 640,
+      "rangeMeters": 5200,
+      "speedKph": 58,
+      "upkeepMinor": 42000,
+      "supplyConsumption": 16
+    },
+    {
+      "id": "naval.corvette_lsm",
+      "name": "Meridian Littoral Missile Corvette",
+      "category": "naval",
+      "domain": "naval",
+      "eraTag": "modern",
+      "maxHealth": 1450,
+      "firepower": 980,
+      "rangeMeters": 9000,
+      "speedKph": 52,
+      "upkeepMinor": 68000,
+      "supplyConsumption": 20
+    }
+  ],
+  "polityArchetypes": [
+    {
+      "id": "polity.civic_league",
+      "name": "Freeport Civic League",
+      "defaultPosture": "neutral",
+      "aggressionBp": 1800,
+      "tradeBiasBp": 7800,
+      "colorHex": "#2B6CB0"
+    },
+    {
+      "id": "polity.industrial_syndicate",
+      "name": "Ironbridge Industrial Canton",
+      "defaultPosture": "neutral",
+      "aggressionBp": 2800,
+      "tradeBiasBp": 6400,
+      "colorHex": "#4A5568"
+    },
+    {
+      "id": "polity.maritime_charter",
+      "name": "Aurelia Maritime Charter",
+      "defaultPosture": "cooperative",
+      "aggressionBp": 1500,
+      "tradeBiasBp": 8500,
+      "colorHex": "#2C7A7B"
+    },
+    {
+      "id": "polity.border_wardens",
+      "name": "Highland Frontier Directorate",
+      "defaultPosture": "defensive",
+      "aggressionBp": 3400,
+      "tradeBiasBp": 4200,
+      "colorHex": "#975A16"
+    }
+  ]
+}

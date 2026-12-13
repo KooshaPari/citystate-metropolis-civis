@@ -1,0 +1,21 @@
+# Build outputs
+bin/
+obj/
+artifacts/
+
+# IDE / user state
+.vs/
+.vscode/
+*.user
+*.suo
+*.pdb
+*.log
+
+# Mod check & local staging reports
+build-report.json
+deploy-manifest.local.json
+.mod-backup/
+
+# OS
+.DS_Store
+Thumbs.db

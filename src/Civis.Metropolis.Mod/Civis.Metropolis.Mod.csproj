@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <MSBuildWarningsAsMessages>MSB3277</MSBuildWarningsAsMessages>
+    <AssemblyName>Civis.Metropolis.Mod</AssemblyName>
+    <RootNamespace>Civis.Metropolis.Mod</RootNamespace>
+    <Version>0.1.0</Version>
+    <CivisModCommitSha Condition="'$(CivisModCommitSha)' == ''">dev-local</CivisModCommitSha>
+
+    <GameDir Condition="'$(GameDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Citystate Metropolis</GameDir>
+    <ManagedDir>$(GameDir)\Citystate Metropolis_Data\Managed</ManagedDir>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="CivisModCommitSha" Value="$(CivisModCommitSha)" />
+    <AssemblyMetadata Include="PinnedWsiiCoreSha" Value="0735aad18fa72212e6a0f4093c4cbd48eb1c0d59" />
+  </ItemGroup>
+
+  <!-- Reference every game & Unity assembly without copying them to output -->
+  <ItemGroup>
+    <Reference Include="$(ManagedDir)\*.dll"
+               Exclude="$(ManagedDir)\System*.dll;$(ManagedDir)\mscorlib.dll;$(ManagedDir)\netstandard.dll;$(ManagedDir)\Microsoft.*.dll">
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Civis.Metropolis.CoreAdapter\Civis.Metropolis.CoreAdapter.csproj" />
+  </ItemGroup>
+
+  <Target Name="CheckGameDir" BeforeTargets="ResolveAssemblyReferences" Condition="!Exists('$(ManagedDir)\Assembly-CSharp.dll')">
+    <Error Text="Game assemblies not found in $(ManagedDir). Pass -p:GameDir=&quot;...\Citystate Metropolis&quot;." />
+  </Target>
+</Project>

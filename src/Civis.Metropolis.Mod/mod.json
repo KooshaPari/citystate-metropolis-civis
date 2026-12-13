@@ -1,0 +1,11 @@
+{
+  "id": "c1075a2e8f4b4d91a36e2f8b90d14c5e",
+  "title": "Civis Metropolis",
+  "description": "Continuous on-map combined-arms warfare & statecraft mod for Citystate Metropolis powered by Wsii.Civis.Core.",
+  "author": "KooshaPari",
+  "version": "0.1.0",
+  "workshopId": "",
+  "visibility": "private",
+  "dependencies": [],
+  "visibilityChanged": false
+}
