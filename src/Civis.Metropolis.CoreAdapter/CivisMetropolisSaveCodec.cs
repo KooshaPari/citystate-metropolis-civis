@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using Wsii.Civis.Core;
@@ -47,7 +49,7 @@ namespace Civis.Metropolis.CoreAdapter
     public sealed class CivisMetropolisSaveEnvelope
     {
         public int FormatVersion { get; set; } = CivisMetropolisSaveCodec.CurrentFormatVersion;
-        public string ModVersion { get; set; } = "0.2.0";
+        public string ModVersion { get; set; } = "0.2.5";
         public string CoreCommitSha { get; set; } = CoreSelfCheck.PinnedCoreCommitSha;
         public string ActivePackId { get; set; } = "modern-default";
         public float MapWorldSizeMeters { get; set; } = MapBoundsSnapshot.VanillaWorldSizeMeters;
@@ -55,6 +57,7 @@ namespace Civis.Metropolis.CoreAdapter
         public bool MapIsExtended { get; set; }
         public MapBoundsSnapshot MapBounds { get; set; }
         public GodSandboxSettings GodSandbox { get; set; } = new GodSandboxSettings();
+        public List<PolitySettlementState> SettlementStates { get; set; } = new List<PolitySettlementState>();
         public string SavedUtc { get; set; } = string.Empty;
         public string WorldChecksum { get; set; } = string.Empty;
         public CivisWorldState World { get; set; }
@@ -64,8 +67,8 @@ namespace Civis.Metropolis.CoreAdapter
     /// Versioned keyed persistence codec for Civis Metropolis.
     /// Wraps Wsii.Civis.Core.KeyedSerializer with a versioned outer keyed block
     /// (__civis_metropolis_save_format_version = 1), GodSandboxSettings + MapBoundsSnapshot
-    /// persistence, M0-to-M1 backward compatibility via unknown/optional key handling,
-    /// checksum verification, StrictTagMismatch test mode, and atomic temp+replace writes.
+    /// + PolitySettlementState persistence, M0/M1-to-M1.5 backward compatibility via optional
+    /// keyed blocks, checksum verification, StrictTagMismatch test mode, and atomic writes.
     /// </summary>
     public static class CivisMetropolisSaveCodec
     {
@@ -103,6 +106,7 @@ namespace Civis.Metropolis.CoreAdapter
                     envelope.MapWorldSizeMeters,
                     envelope.MapWorldSizeMeters * 0.5f,
                     envelope.MapGridDimension);
+            List<PolitySettlementState> settlements = envelope.SettlementStates ?? new List<PolitySettlementState>();
 
             using (var stream = new MemoryKeyedStream())
             {
@@ -125,6 +129,8 @@ namespace Civis.Metropolis.CoreAdapter
                     gs.WriteInt32("aggression_level", sandbox.AggressionLevel);
                     gs.WriteBool("god_infinite_supply", sandbox.GodInfiniteSupply);
                     gs.WriteBool("overlay_visible", sandbox.OverlayVisible);
+                    gs.WriteInt32("territory_enforcement", (int)sandbox.TerritoryEnforcement);
+                    gs.WriteInt32("map_mode", (int)sandbox.MapMode);
                 });
 
                 header.WriteBlock("map_bounds", mb =>
@@ -138,6 +144,36 @@ namespace Civis.Metropolis.CoreAdapter
                     mb.WriteInt32("terrains_per_row", bounds.TerrainsPerRow);
                     mb.WriteFloat32("tile_size_m", bounds.TileSizeMeters);
                     mb.WriteString("source", bounds.Source ?? "Persisted");
+                });
+
+                header.WriteBlock("settlement_states", ss =>
+                {
+                    ss.WriteInt32("count", settlements.Count);
+                    for (int i = 0; i < settlements.Count; i++)
+                    {
+                        PolitySettlementState st = settlements[i];
+                        if (st == null)
+                        {
+                            continue;
+                        }
+
+                        ss.WriteBlock("s_" + i.ToString(CultureInfo.InvariantCulture), item =>
+                        {
+                            item.WriteUInt32("polity_id", st.PolityId);
+                            item.WriteInt32("dev_stage", st.DevelopmentStage);
+                            item.WriteInt32("built_road_spurs", st.BuiltRoadSpurs);
+                            item.WriteInt32("built_prop_clusters", st.BuiltPropClusters);
+                            item.WriteInt32("last_expansion_day", st.LastExpansionDay);
+                            item.WriteInt32("personality", (int)st.Personality);
+
+                            int siteCount = st.BuiltSiteIds != null ? st.BuiltSiteIds.Count : 0;
+                            item.WriteInt32("built_site_count", siteCount);
+                            for (int j = 0; j < siteCount; j++)
+                            {
+                                item.WriteUInt32("built_site_" + j.ToString(CultureInfo.InvariantCulture), st.BuiltSiteIds[j]);
+                            }
+                        });
+                    }
                 });
 
                 header.FlushTo(stream);
@@ -199,7 +235,7 @@ namespace Civis.Metropolis.CoreAdapter
                     string savedUtc = header.GetString("saved_utc", string.Empty);
                     string storedChecksum = header.GetString("world_checksum", string.Empty);
 
-                    // M1 optional keyed blocks: backward-compatible with M0 saves that omit them.
+                    // M1/M1.5 optional keyed blocks: backward-compatible with M0 and M1 saves.
                     var sandbox = new GodSandboxSettings();
                     if (header.Contains("god_sandbox") && header.TryGetBlock("god_sandbox", out KeyedBlockReader gs))
                     {
@@ -207,6 +243,22 @@ namespace Civis.Metropolis.CoreAdapter
                         sandbox.AggressionLevel = gs.GetInt32("aggression_level", GodSandboxSettings.DefaultAggressionLevel);
                         sandbox.GodInfiniteSupply = gs.GetBool("god_infinite_supply", false);
                         sandbox.OverlayVisible = gs.GetBool("overlay_visible", true);
+
+                        if (gs.Contains("territory_enforcement"))
+                        {
+                            int rawEnf = gs.GetInt32("territory_enforcement", (int)TerritoryEnforcementMode.StrictBlock);
+                            sandbox.TerritoryEnforcement = Enum.IsDefined(typeof(TerritoryEnforcementMode), rawEnf)
+                                ? (TerritoryEnforcementMode)rawEnf
+                                : TerritoryEnforcementMode.StrictBlock;
+                        }
+
+                        if (gs.Contains("map_mode"))
+                        {
+                            int rawMode = gs.GetInt32("map_mode", (int)CivisMapMode.Political);
+                            sandbox.MapMode = Enum.IsDefined(typeof(CivisMapMode), rawMode)
+                                ? (CivisMapMode)rawMode
+                                : CivisMapMode.Political;
+                        }
                     }
 
                     MapBoundsSnapshot restoredBounds;
@@ -236,6 +288,48 @@ namespace Civis.Metropolis.CoreAdapter
                             "RestoredFromHeader");
                     }
 
+                    var restoredSettlements = new List<PolitySettlementState>();
+                    if (header.Contains("settlement_states") && header.TryGetBlock("settlement_states", out KeyedBlockReader ss))
+                    {
+                        int count = ss.GetInt32("count", 0);
+                        for (int i = 0; i < count; i++)
+                        {
+                            string key = "s_" + i.ToString(CultureInfo.InvariantCulture);
+                            if (!ss.Contains(key) || !ss.TryGetBlock(key, out KeyedBlockReader item))
+                            {
+                                continue;
+                            }
+
+                            int rawPersonality = item.GetInt32("personality", 0);
+                            var st = new PolitySettlementState
+                            {
+                                PolityId = item.GetUInt32("polity_id", 0u),
+                                DevelopmentStage = item.GetInt32("dev_stage", 0),
+                                BuiltRoadSpurs = item.GetInt32("built_road_spurs", 0),
+                                BuiltPropClusters = item.GetInt32("built_prop_clusters", 0),
+                                LastExpansionDay = item.GetInt32("last_expansion_day", 0),
+                                Personality = Enum.IsDefined(typeof(PolityPersonality), rawPersonality)
+                                    ? (PolityPersonality)rawPersonality
+                                    : PolityPersonality.Expansionist
+                            };
+
+                            int builtSiteCount = item.GetInt32("built_site_count", 0);
+                            for (int j = 0; j < builtSiteCount; j++)
+                            {
+                                string sKey = "built_site_" + j.ToString(CultureInfo.InvariantCulture);
+                                if (item.Contains(sKey))
+                                {
+                                    st.MarkSiteBuilt(item.GetUInt32(sKey, 0u));
+                                }
+                            }
+
+                            if (st.PolityId != 0u)
+                            {
+                                restoredSettlements.Add(st);
+                            }
+                        }
+                    }
+
                     CivisWorldState world = KeyedSerializer.ReadWorld(reader);
                     string computedChecksum = KeyedSerializer.WorldChecksum(world);
 
@@ -259,6 +353,7 @@ namespace Civis.Metropolis.CoreAdapter
                         MapIsExtended = isExtended,
                         MapBounds = restoredBounds,
                         GodSandbox = sandbox,
+                        SettlementStates = restoredSettlements,
                         SavedUtc = savedUtc,
                         WorldChecksum = computedChecksum,
                         World = world

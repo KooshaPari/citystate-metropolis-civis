@@ -6,8 +6,9 @@ using Wsii.Civis.Core;
 namespace Civis.Metropolis.CoreAdapter
 {
     /// <summary>
-    /// Host-neutral M1 Living World orchestrator owning CivisWorldState, TileGrid,
-    /// MapBoundsSnapshot, ModernDataPack, and GodSandboxSettings.
+    /// Host-neutral M1/M1.5 Living World orchestrator owning CivisWorldState, TileGrid,
+    /// MapBoundsSnapshot, ModernDataPack, GodSandboxSettings, and per-polity physical
+    /// settlement development state (PolityDevelopmentEngine).
     /// Zero Unity references; integer/basis-point math only in diplomacy & economy;
     /// neutral-by-default neighboring polities with zero scripted wave timers.
     /// </summary>
@@ -33,6 +34,11 @@ namespace Civis.Metropolis.CoreAdapter
             "#9B2C2C"
         };
 
+        private readonly Dictionary<uint, PolitySettlementState> _settlementStates =
+            new Dictionary<uint, PolitySettlementState>();
+        private readonly List<SettlementBuildOrder> _pendingBuildOrders =
+            new List<SettlementBuildOrder>();
+
         private long _commandSeq;
         private ulong _worldSeed;
 
@@ -41,6 +47,8 @@ namespace Civis.Metropolis.CoreAdapter
         public MapBoundsSnapshot Bounds { get; private set; }
         public ModernDataPack Pack { get; private set; }
         public GodSandboxSettings SandboxSettings { get; private set; } = new GodSandboxSettings();
+        public IReadOnlyDictionary<uint, PolitySettlementState> SettlementStates => _settlementStates;
+        public IReadOnlyList<SettlementBuildOrder> PendingBuildOrders => _pendingBuildOrders;
         public int DayCount => World == null ? 0 : (int)(World.CurrentTick / CivisConstants.DiplomacyCadenceTicks);
         public bool IsInitialized => World != null && Grid != null && Bounds != null;
 
@@ -49,6 +57,7 @@ namespace Civis.Metropolis.CoreAdapter
         /// - Player polity (id=1) centered around the world origin tile with a physical MainHQ and cluster.
         /// - Neutral-by-default neighboring polities from pack.PolityArchetypes placed cleanly along
         ///   outer map perimeter tiles (works dynamically for 8.192 km vanilla 16x16 and 27.648 km Meridian 54x54).
+        /// - Emits immediate Stage 0 -> 1 Starter Camp build orders for every neighboring polity HQ.
         /// </summary>
         public void InitializeNewWorld(
             MapBoundsSnapshot bounds,
@@ -73,6 +82,8 @@ namespace Civis.Metropolis.CoreAdapter
             SandboxSettings = sandboxSettings != null ? sandboxSettings.Clone() : new GodSandboxSettings();
             Grid = bounds.CreateTileGrid(MapBoundsSnapshot.DefaultTileSizeMeters);
             _commandSeq = 0;
+            _settlementStates.Clear();
+            _pendingBuildOrders.Clear();
 
             var world = new CivisWorldState();
             // Remove core's default PolityId=0 genesis state so id=0 is strictly Neutral/Unclaimed
@@ -114,6 +125,10 @@ namespace Civis.Metropolis.CoreAdapter
             int playerClusterRadius = dim >= 8 ? 1 : 0;
             ClaimCluster(player.PolityId, originTile, playerClusterRadius, allowOverwrite: false);
 
+            PolitySettlementState playerState = PolityDevelopmentEngine.EnsureState(_settlementStates, player);
+            playerState.DevelopmentStage = 1;
+            playerState.MarkSiteBuilt(player.HqSiteId);
+
             // 2. Seed neutral-by-default neighboring polities from pack along the outer perimeter
             IReadOnlyList<PolityArchetypeDefinition> archetypes = pack.PolityArchetypes;
             if (archetypes != null && archetypes.Count > 0)
@@ -151,7 +166,16 @@ namespace Civis.Metropolis.CoreAdapter
                         flags: flags,
                         cultureSeed: DeriveCultureSeed(seed, nextExpectedId));
 
-                    ClaimCluster(neighbor.PolityId, anchor, neighborClusterRadius, allowOverwrite: false, minDistanceFromPlayerCenter: playerClusterRadius + 2, playerOrigin: originTile);
+                    ClaimCluster(
+                        neighbor.PolityId,
+                        anchor,
+                        neighborClusterRadius,
+                        allowOverwrite: false,
+                        minDistanceFromPlayerCenter: playerClusterRadius + 2,
+                        playerOrigin: originTile);
+
+                    PolitySettlementState neighborState = PolityDevelopmentEngine.EnsureState(_settlementStates, neighbor, arch);
+                    QueueStarterOrderIfNeeded(neighbor, neighbor.HqSiteId, neighborState);
                 }
             }
 
@@ -161,12 +185,14 @@ namespace Civis.Metropolis.CoreAdapter
 
         /// <summary>
         /// Attaches this controller to a restored CivisWorldState from persistence.
+        /// Restores PolitySettlementState records so already-built camps/sites are never duplicated on reload.
         /// </summary>
         public void AttachExistingWorld(
             CivisWorldState world,
             MapBoundsSnapshot bounds,
             ModernDataPack pack,
-            GodSandboxSettings sandboxSettings = null)
+            GodSandboxSettings sandboxSettings = null,
+            IEnumerable<PolitySettlementState> settlementStates = null)
         {
             if (world == null)
             {
@@ -187,7 +213,214 @@ namespace Civis.Metropolis.CoreAdapter
             World.GridDimension = Grid.GridDimension;
             _commandSeq = World.Commands.Revision;
 
+            _settlementStates.Clear();
+            _pendingBuildOrders.Clear();
+
+            if (settlementStates != null)
+            {
+                foreach (PolitySettlementState st in settlementStates)
+                {
+                    if (st != null && World.Polities.ContainsKey(st.PolityId))
+                    {
+                        _settlementStates[st.PolityId] = st.Clone();
+                    }
+                }
+            }
+
+            // Ensure every loaded polity has a settlement state; if none was persisted (e.g., M0/M1 save upgrade),
+            // emit starter orders for unbuilt non-player HQs once.
+            foreach (PolityState polity in World.Polities.Values)
+            {
+                PolitySettlementState state = PolityDevelopmentEngine.EnsureState(_settlementStates, polity);
+                if (polity.PolityId == PlayerPolityId)
+                {
+                    state.DevelopmentStage = Math.Max(state.DevelopmentStage, 1);
+                    state.MarkSiteBuilt(polity.HqSiteId);
+                }
+                else
+                {
+                    QueueStarterOrderIfNeeded(polity, polity.HqSiteId, state);
+                }
+            }
+
             EnsureAllPairwiseRelationsInitialized();
+        }
+
+        public List<SettlementBuildOrder> DrainPendingBuildOrders()
+        {
+            if (_pendingBuildOrders.Count == 0)
+            {
+                return new List<SettlementBuildOrder>();
+            }
+
+            var copy = new List<SettlementBuildOrder>(_pendingBuildOrders);
+            _pendingBuildOrders.Clear();
+            return copy;
+        }
+
+        public List<PolitySettlementState> SnapshotSettlementStates()
+        {
+            var list = new List<PolitySettlementState>(_settlementStates.Count);
+            var ids = new List<uint>(_settlementStates.Keys);
+            ids.Sort();
+            for (int i = 0; i < ids.Count; i++)
+            {
+                list.Add(_settlementStates[ids[i]].Clone());
+            }
+
+            return list;
+        }
+
+        public BuildPermissionResult EvaluateBuildPermission(uint actorPolityId, float worldX, float worldZ)
+        {
+            EnsureInitialized();
+            return TerritoryBuildPolicy.EvaluateBuildPermission(
+                World,
+                Grid,
+                actorPolityId,
+                worldX,
+                worldZ,
+                SandboxSettings.TerritoryEnforcement);
+        }
+
+        /// <summary>
+        /// Legitimate tile claiming: requires adjacency to an owned tile (or first tile),
+        /// unclaimed (owner == 0), dry land, and pays integer cost from CivisLedger.
+        /// </summary>
+        public bool TryClaimAdjacentTile(uint polityId, TileCoord tile, out long costMinor, out string reason)
+        {
+            return TryClaimAdjacentTile(polityId, tile, isLandTile: null, chargeCivisLedger: true, out costMinor, out reason);
+        }
+
+        public bool TryClaimAdjacentTile(
+            uint polityId,
+            TileCoord tile,
+            Func<TileCoord, bool> isLandTile,
+            bool chargeCivisLedger,
+            out long costMinor,
+            out string reason)
+        {
+            EnsureInitialized();
+            costMinor = TerritoryBuildPolicy.ComputeTileClaimCost(World, polityId);
+
+            if (!World.Polities.TryGetValue(polityId, out PolityState polity))
+            {
+                reason = "Unknown polity #" + polityId.ToString(CultureInfo.InvariantCulture) + ".";
+                return false;
+            }
+
+            if (!IsTileInBounds(tile))
+            {
+                reason = "Tile " + tile + " is out of map bounds.";
+                return false;
+            }
+
+            if (isLandTile != null && !isLandTile(tile))
+            {
+                reason = "Cannot claim underwater or unbuildable tile " + tile + ".";
+                return false;
+            }
+
+            uint currentOwner = GetTileOwner(tile);
+            if (currentOwner == polityId)
+            {
+                reason = "Tile " + tile + " is already in your territory.";
+                return false;
+            }
+
+            if (currentOwner != NeutralOwnerId)
+            {
+                string ownerName = World.Polities.TryGetValue(currentOwner, out PolityState ownerPolity)
+                    ? ownerPolity.Name
+                    : ("Polity #" + currentOwner.ToString(CultureInfo.InvariantCulture));
+                reason = "Tile " + tile + " belongs to " + ownerName + ".";
+                return false;
+            }
+
+            if (!TerritoryBuildPolicy.IsAdjacentToPolity(polity, tile))
+            {
+                reason = "Tile " + tile + " must be adjacent to your existing territory.";
+                return false;
+            }
+
+            if (chargeCivisLedger && costMinor > 0L)
+            {
+                string ownerKey = "polity:" + polityId.ToString(CultureInfo.InvariantCulture);
+                long cash = World.Ledger.Balance(ownerKey, "cash");
+                if (cash < costMinor || polity.TreasuryMinor < costMinor)
+                {
+                    reason = "Insufficient funds to claim tile " + tile + " (need $"
+                        + costMinor.ToString("N0", CultureInfo.InvariantCulture) + ").";
+                    return false;
+                }
+
+                World.Ledger.Post(
+                    ownerKey,
+                    "expense",
+                    "cash",
+                    costMinor,
+                    "claim_tile:" + tile.X + "," + tile.Y,
+                    World.CurrentTick);
+                polity.TreasuryMinor = World.Ledger.Balance(ownerKey, "cash");
+                World.Ledger.AssertInvariants();
+            }
+
+            PaintTile(tile, polityId);
+            reason = "Claimed frontier tile " + tile + " for $" + costMinor.ToString("N0", CultureInfo.InvariantCulture) + ".";
+            return true;
+        }
+
+        /// <summary>
+        /// Auto-claims every tile containing existing player lots, roads, or props on first attach
+        /// so pre-existing cities (e.g. Praxis_CivisTest) start 100% inside Player borders.
+        /// </summary>
+        public int SeedPlayerTerritoryFromPositions(IEnumerable<(float x, float z)> existingPositions)
+        {
+            EnsureInitialized();
+            if (existingPositions == null || !World.Polities.TryGetValue(PlayerPolityId, out PolityState player))
+            {
+                return 0;
+            }
+
+            var foreignHqTiles = new HashSet<TileCoord>();
+            foreach (PolityState other in World.Polities.Values)
+            {
+                if (other.PolityId != PlayerPolityId
+                    && World.Sites.TryGetValue(other.HqSiteId, out BaseSiteState hq))
+                {
+                    foreignHqTiles.Add(hq.Tile);
+                }
+            }
+
+            float half = Grid.WorldSizeMeters * 0.5f;
+            int newlyClaimed = 0;
+
+            foreach ((float x, float z) pos in existingPositions)
+            {
+                if (pos.x < -half || pos.x > half || pos.z < -half || pos.z > half)
+                {
+                    continue;
+                }
+
+                TileCoord tile = Grid.WorldToTile(new Vec3(pos.x, 0f, pos.z));
+                if (!IsTileInBounds(tile) || player.OwnedTiles.Contains(tile))
+                {
+                    continue;
+                }
+
+                if (foreignHqTiles.Contains(tile))
+                {
+                    continue;
+                }
+
+                RemoveTileFromOtherPolities(tile, PlayerPolityId);
+                if (player.OwnedTiles.Add(tile))
+                {
+                    newlyClaimed++;
+                }
+            }
+
+            return newlyClaimed;
         }
 
         public bool IsTileInBounds(TileCoord tile)
@@ -237,6 +470,7 @@ namespace Civis.Metropolis.CoreAdapter
 
         /// <summary>
         /// WorldBox God Command: spawn a new polity with a physical HQ (or RaiderCamp) at <paramref name="tile"/>.
+        /// Immediately queues a Starter Camp physical build order.
         /// </summary>
         public PolityState SpawnPolity(string name, string archetypeId, TileCoord tile, bool isRaider = false)
         {
@@ -273,7 +507,7 @@ namespace Civis.Metropolis.CoreAdapter
             RemoveTileFromAllPolities(tile);
 
             uint seedTag = World.NextPolityId;
-            return SpawnPolityInternal(
+            PolityState created = SpawnPolityInternal(
                 explicitPolityId: 0,
                 name: resolvedName,
                 polityType: isRaider ? PolityType.Raider : PolityType.Lord,
@@ -283,10 +517,16 @@ namespace Civis.Metropolis.CoreAdapter
                 treasuryMinor: DefaultNeighborTreasuryMinor,
                 flags: flags,
                 cultureSeed: DeriveCultureSeed(_worldSeed, seedTag));
+
+            PolitySettlementState state = PolityDevelopmentEngine.EnsureState(_settlementStates, created, arch);
+            QueueStarterOrderIfNeeded(created, created.HqSiteId, state);
+            EnsureAllPairwiseRelationsInitialized();
+            return created;
         }
 
         /// <summary>
         /// WorldBox God Command: place a physical BaseSite (HQ, FOB, SupplyDepot, Airfield, NavalBase, RaiderCamp, etc.).
+        /// Queues a physical fortification/camp build order for non-player sites (and FOBs).
         /// </summary>
         public BaseSiteState SpawnSite(uint polityId, SiteType siteType, TileCoord tile, string siteName = null)
         {
@@ -318,6 +558,14 @@ namespace Civis.Metropolis.CoreAdapter
 
             BaseSiteState created = World.Sites[expectedSiteId];
             created.WorldPosition = Grid.TileToWorldCenter(tile);
+
+            if (polityId != PlayerPolityId || siteType == SiteType.FOB || siteType == SiteType.RaiderCamp)
+            {
+                PolityState owner = World.Polities[polityId];
+                PolitySettlementState state = PolityDevelopmentEngine.EnsureState(_settlementStates, owner);
+                QueueStarterOrderIfNeeded(owner, created.SiteId, state);
+            }
+
             return created;
         }
 
@@ -443,6 +691,9 @@ namespace Civis.Metropolis.CoreAdapter
                 rebelHq.WorldPosition = Grid.TileToWorldCenter(rebelHq.Tile);
             }
 
+            PolitySettlementState rebelState = PolityDevelopmentEngine.EnsureState(_settlementStates, rebel);
+            QueueStarterOrderIfNeeded(rebel, rebel.HqSiteId, rebelState);
+
             EnsureAllPairwiseRelationsInitialized();
             return rebel;
         }
@@ -535,13 +786,35 @@ namespace Civis.Metropolis.CoreAdapter
         }
 
         /// <summary>
-        /// Advances the Living World by one in-game day (240 ticks) via Wsii.Civis.Core.DiplomacyEngine.
-        /// Preserves neutral-by-default peaceful coexistence (zero scripted wave timers or spontaneous wars).
+        /// Advances the Living World by one in-game day (240 ticks):
+        /// runs PolityDevelopmentEngine (integer CivisLedger income + autonomous expansion/building)
+        /// and Wsii.Civis.Core.DiplomacyEngine. Preserves neutral-by-default peaceful coexistence.
         /// </summary>
         public DiplomacyTickSummary AdvanceDay()
         {
+            return AdvanceDay(isLandTile: null, out _);
+        }
+
+        public DiplomacyTickSummary AdvanceDay(
+            Func<TileCoord, bool> isLandTile,
+            out PolityDevelopmentTickSummary developmentSummary)
+        {
             EnsureInitialized();
             World.CurrentTick += CivisConstants.DiplomacyCadenceTicks;
+
+            developmentSummary = PolityDevelopmentEngine.AdvancePolityDevelopmentDay(
+                World,
+                Grid,
+                _settlementStates,
+                SandboxSettings,
+                DayCount,
+                isLandTile);
+
+            if (developmentSummary.BuildOrders.Count > 0)
+            {
+                _pendingBuildOrders.AddRange(developmentSummary.BuildOrders);
+            }
+
             return DiplomacyEngine.AdvanceDay(World, Grid);
         }
 
@@ -565,6 +838,20 @@ namespace Civis.Metropolis.CoreAdapter
             }
 
             return count;
+        }
+
+        private void QueueStarterOrderIfNeeded(PolityState polity, uint siteId, PolitySettlementState state)
+        {
+            if (polity == null || state == null || !World.Sites.TryGetValue(siteId, out BaseSiteState site))
+            {
+                return;
+            }
+
+            SettlementBuildOrder order = PolityDevelopmentEngine.EmitStarterCampOrder(World, Grid, polity, site, state);
+            if (order != null)
+            {
+                _pendingBuildOrders.Add(order);
+            }
         }
 
         private PolityState SpawnPolityInternal(

@@ -11,18 +11,44 @@ namespace Civis.Metropolis.Mod
         PaintTile = 1,
         SpawnPolityHQ = 2,
         SpawnFOB = 3,
-        SpawnRaiderCamp = 4
+        SpawnRaiderCamp = 4,
+        ClaimTile = 5
     }
 
     /// <summary>
-    /// Interactive WorldBox map-click tool activated via SGModAPI.OpenTool().
-    /// Uses Raycaster.hit and SGInput._ to inspect tiles, paint polity territory,
-    /// or drop HQs, FOBs, and Raider Camps directly on the live city map.
+    /// Interactive WorldBox & Territory Claim map-click tool activated via SGModAPI.OpenTool().
+    /// Automatically slides the native docked Civis bottom strip in on OnEnable() and out on OnDisable(),
+    /// and cleanly yields on Escape, right-click, or switching to any vanilla city-builder tool.
     /// </summary>
     public sealed class WorldBoxGodTool : MonoBehaviour
     {
-        public CivisMapToolMode Mode { get; set; } = CivisMapToolMode.Inspect;
+        public CivisMapToolMode Mode { get; set; } = CivisMapToolMode.ClaimTile;
         public uint SelectedPolityId { get; set; } = LivingWorldController.PlayerPolityId;
+
+        private void OnEnable()
+        {
+            try
+            {
+                CivisMetropolisMod.Instance?.OnCivisToolOpened();
+            }
+            catch (Exception ex)
+            {
+                CivisMetropolisMod.Instance?.LogError("[CivisMetropolis] WorldBoxGodTool.OnEnable error: " + ex.Message);
+            }
+        }
+
+        private void OnDisable()
+        {
+            try
+            {
+                CivisMetropolisMod.Instance?.OverlayRenderer?.ClearCursorPreview();
+                CivisMetropolisMod.Instance?.OnCivisToolClosed();
+            }
+            catch
+            {
+                // Ignore during teardown
+            }
+        }
 
         private void Update()
         {
@@ -53,7 +79,7 @@ namespace Civis.Metropolis.Mod
 
                 if (SGInput._ != null && SGInput._.GetActionDown(PlayerInputAction.PrimaryAction))
                 {
-                    ExecuteMapClick(mod, tile);
+                    ExecuteMapClick(mod, tile, hitPoint);
                 }
             }
             catch (Exception ex)
@@ -62,32 +88,27 @@ namespace Civis.Metropolis.Mod
             }
         }
 
-        private void OnDisable()
-        {
-            try
-            {
-                CivisMetropolisMod.Instance?.OverlayRenderer?.ClearCursorPreview();
-            }
-            catch
-            {
-                // Ignore during teardown
-            }
-        }
-
-        private void ExecuteMapClick(CivisMetropolisMod mod, TileCoord tile)
+        private void ExecuteMapClick(CivisMetropolisMod mod, TileCoord tile, Vector3 hitPoint)
         {
             LivingWorldController ctrl = mod.Controller;
             switch (Mode)
             {
+                case CivisMapToolMode.ClaimTile:
+                {
+                    mod.TryPlayerClaimTile(tile, hitPoint);
+                    break;
+                }
+
                 case CivisMapToolMode.Inspect:
                 {
-                    uint ownerId = ctrl.GetTileOwner(tile);
-                    string ownerLabel = ownerId == LivingWorldController.NeutralOwnerId
-                        ? "Neutral"
-                        : (ctrl.World.Polities.TryGetValue(ownerId, out PolityState p) ? p.Name + " (#" + ownerId + ")" : "Polity #" + ownerId);
-                    BaseSiteState site = ctrl.GetSiteAtTile(tile);
-                    string siteLabel = site != null ? (" | Site: " + site.Name + " [" + site.Type + "]") : string.Empty;
-                    SGModAPI.Notify("Tile " + tile + " — Owner: " + ownerLabel + siteLabel, 4f);
+                    string desc = TerritoryOverlayBuilder.DescribeTileAt(
+                        ctrl.World,
+                        ctrl.Grid,
+                        hitPoint.x,
+                        hitPoint.z,
+                        LivingWorldController.PlayerPolityId,
+                        ctrl.SettlementStates);
+                    SGModAPI.Notify(desc, 4f);
                     break;
                 }
 
@@ -106,7 +127,8 @@ namespace Civis.Metropolis.Mod
                     int num = ctrl.World.Polities.Count + 1;
                     PolityState created = ctrl.SpawnPolity("Free State " + num, null, tile, isRaider: false);
                     SelectedPolityId = created.PolityId;
-                    mod.NotifyWorldMutated("Spawned polity '" + created.Name + "' (#" + created.PolityId + ") at " + tile);
+                    mod.EnqueuePendingSettlementOrders();
+                    mod.NotifyWorldMutated("Spawned polity '" + created.Name + "' (#" + created.PolityId + ") with starter camp at " + tile);
                     break;
                 }
 
@@ -117,6 +139,7 @@ namespace Civis.Metropolis.Mod
                         ? SelectedPolityId
                         : LivingWorldController.PlayerPolityId;
                     BaseSiteState site = ctrl.SpawnSite(ownerId, SiteType.FOB, tile);
+                    mod.EnqueuePendingSettlementOrders();
                     mod.NotifyWorldMutated("Built " + site.Name + " at " + tile);
                     break;
                 }
@@ -125,6 +148,7 @@ namespace Civis.Metropolis.Mod
                 {
                     int num = ctrl.World.Polities.Count + 1;
                     PolityState raider = ctrl.SpawnPolity("Raider Band " + num, null, tile, isRaider: true);
+                    mod.EnqueuePendingSettlementOrders();
                     mod.NotifyWorldMutated("Spawned Raider Camp '" + raider.Name + "' at " + tile);
                     break;
                 }
@@ -135,6 +159,7 @@ namespace Civis.Metropolis.Mod
         {
             switch (mode)
             {
+                case CivisMapToolMode.ClaimTile: return "CLAIM TILE ($25,000)";
                 case CivisMapToolMode.PaintTile: return "PAINT TILE";
                 case CivisMapToolMode.SpawnPolityHQ: return "SPAWN POLITY HQ";
                 case CivisMapToolMode.SpawnFOB: return "SPAWN FOB";
@@ -147,6 +172,7 @@ namespace Civis.Metropolis.Mod
         {
             switch (mode)
             {
+                case CivisMapToolMode.ClaimTile: return new Color(0.22f, 0.82f, 0.98f);
                 case CivisMapToolMode.PaintTile: return new Color(0.25f, 0.78f, 1f);
                 case CivisMapToolMode.SpawnPolityHQ: return new Color(0.25f, 0.92f, 0.45f);
                 case CivisMapToolMode.SpawnFOB: return new Color(1f, 0.8f, 0.2f);
@@ -158,7 +184,9 @@ namespace Civis.Metropolis.Mod
 
     /// <summary>
     /// Always-active scene controller that listens to rebindable SGModKey hotkeys
-    /// (F9 Territory Overlay, F10 God & Diplomacy Panel) and flushes dirty overlay redraws.
+    /// (F9 Territory Overlay, F10 Civis Tool Strip), flushes dirty overlay redraws,
+    /// updates the lightweight cursor territory hover badge, and gently drains AI
+    /// physical settlement build orders (max 1 per frame, zero hitch).
     /// </summary>
     public sealed class CivisHotkeyController : MonoBehaviour
     {
@@ -179,13 +207,34 @@ namespace Civis.Metropolis.Mod
 
                 if (mod.PanelKey != null && mod.PanelKey.Down)
                 {
-                    mod.ToggleGodPanel();
+                    mod.ToggleCivisTool();
                 }
 
-                if (mod.Controller != null && mod.Controller.IsInitialized && mod.OverlayRenderer != null)
+                if (mod.Controller == null || !mod.Controller.IsInitialized)
                 {
-                    mod.OverlayRenderer.RenderIfDirty(mod.Controller);
+                    return;
                 }
+
+                // 1. Flush dirty overlay geometry
+                mod.OverlayRenderer?.RenderIfDirty(mod.Controller);
+
+                // 2. Lightweight native cursor hover badge (world-space SGModDraw.Label, zero Notify spam)
+                bool cityApproved = DataUI._ != null && DataUI._.cityApproved;
+                bool overlayActive = mod.Controller.SandboxSettings.OverlayVisible
+                    && mod.Controller.SandboxSettings.MapMode != CivisMapMode.Off;
+                bool toolActive = SGModAPI.ActiveTool == mod.GodTool && mod.GodTool != null;
+
+                if (cityApproved && !Raycaster.overUI && (overlayActive || toolActive))
+                {
+                    mod.OverlayRenderer?.UpdateCursorHoverBadge(mod.Controller, Raycaster.hit.point);
+                }
+                else
+                {
+                    mod.OverlayRenderer?.ClearHoverBadge();
+                }
+
+                // 3. Gently materialize queued physical AI settlements (max 1 order per frame)
+                mod.SettlementBuilder?.ProcessQueueBudget(maxOrders: 1);
             }
             catch (Exception ex)
             {

@@ -57,6 +57,9 @@ namespace Civis.Metropolis.Tests
             Run("SaveCodec_M0ToM1BackwardCompatibility_UnknownKeySkip", TestSaveCodecM0ToM1BackwardCompatibility);
             Run("DefectInjection_LivingWorld_InvalidPolityAndOutOfBoundsRejected", () => TestLivingWorldDefectInjection(repoRoot));
 
+            // 7. Phase M1.5 Playtest Upgrade tests (Territory Gate, Auto-Claim, Map Modes, AI Development, Persistence)
+            M15Tests.RegisterAll(Run, repoRoot);
+
             Console.WriteLine("SUMMARY: passed=" + _passed + ", failed=" + _failed + ", total=" + (_passed + _failed));
             return _failed == 0 ? 0 : 1;
         }

@@ -1,0 +1,509 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Civis.Metropolis.CoreAdapter;
+using Wsii.Civis.Core;
+
+namespace Civis.Metropolis.Tests
+{
+    internal static class M15Tests
+    {
+        public static void RegisterAll(Action<string, Action> run, string repoRoot)
+        {
+            run("M15_TerritoryBuildPolicy_StrictWarnAndGodBypass", () => TestTerritoryBuildPolicy(repoRoot));
+            run("M15_SeedPlayerTerritoryFromPositions_AutoClaimsMultiTileCity", () => TestSeedPlayerTerritory(repoRoot));
+            run("M15_TryClaimAdjacentTile_ValidatesAdjacencyWaterForeignAndFunds", () => TestTryClaimAdjacentTile(repoRoot));
+            run("M15_PolityDevelopmentEngine_StarterCampsDailyGrowthAndCaps", () => TestPolityDevelopmentEngine(repoRoot));
+            run("M15_PolityDevelopmentEngine_ObeysAiAutonomyDisabled", () => TestPolityDevelopmentAiDisabled(repoRoot));
+            run("M15_MapModesAndDescribeTileAt_AllModesAndHoverStrings", () => TestMapModesAndDescribeTileAt(repoRoot));
+            run("M15_SaveCodec_RoundTripSettlementStates_PreventsDuplicateCamps_AndM1Compat", () => TestSaveCodecM15RoundTripAndCompat(repoRoot));
+            run("M15_DefectInjection_TerritoryGateAndSettlementCaps", () => TestDefectInjectionM15(repoRoot));
+        }
+
+        private static void Assert(bool condition, string message)
+        {
+            if (!condition)
+            {
+                throw new InvalidOperationException("Assertion failed: " + message);
+            }
+        }
+
+        private static void AssertThrows<TException>(Action action, string context) where TException : Exception
+        {
+            try
+            {
+                action();
+            }
+            catch (TException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException(
+                    context + ": expected " + typeof(TException).Name + ", got " + ex.GetType().Name + " (" + ex.Message + ")");
+            }
+
+            throw new InvalidOperationException(context + ": expected " + typeof(TException).Name + ", but no exception was thrown.");
+        }
+
+        private static void TestTerritoryBuildPolicy(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 101UL, cityId: "policy-test");
+
+            TileCoord playerTile = ctrl.Grid.WorldToTile(new Vec3(0f, 0f, 0f));
+            Vec3 playerPos = ctrl.Grid.TileToWorldCenter(playerTile);
+
+            // Find an unclaimed tile and a foreign tile
+            TileCoord unclaimedTile = default(TileCoord);
+            TileCoord foreignTile = default(TileCoord);
+            bool foundUnclaimed = false;
+            bool foundForeign = false;
+
+            for (int x = 0; x < ctrl.Grid.GridDimension; x++)
+            {
+                for (int y = 0; y < ctrl.Grid.GridDimension; y++)
+                {
+                    var t = new TileCoord(x, y);
+                    uint owner = ctrl.GetTileOwner(t);
+                    if (!foundUnclaimed && owner == LivingWorldController.NeutralOwnerId)
+                    {
+                        unclaimedTile = t;
+                        foundUnclaimed = true;
+                    }
+                    else if (!foundForeign && owner > LivingWorldController.PlayerPolityId)
+                    {
+                        foreignTile = t;
+                        foundForeign = true;
+                    }
+                }
+            }
+
+            Assert(foundUnclaimed && foundForeign, "Expected both unclaimed and foreign tiles on seeded map");
+            Vec3 unclaimedPos = ctrl.Grid.TileToWorldCenter(unclaimedTile);
+            Vec3 foreignPos = ctrl.Grid.TileToWorldCenter(foreignTile);
+
+            // StrictBlock
+            BuildPermissionResult ownedRes = TerritoryBuildPolicy.EvaluateBuildPermission(
+                ctrl.World, ctrl.Grid, LivingWorldController.PlayerPolityId, playerPos.X, playerPos.Z, TerritoryEnforcementMode.StrictBlock);
+            Assert(ownedRes.Allowed && ownedRes.ReasonCode == "owned" && !ownedRes.TriggersFriction, "StrictBlock must allow owned tile");
+
+            BuildPermissionResult unclaimedRes = TerritoryBuildPolicy.EvaluateBuildPermission(
+                ctrl.World, ctrl.Grid, LivingWorldController.PlayerPolityId, unclaimedPos.X, unclaimedPos.Z, TerritoryEnforcementMode.StrictBlock);
+            Assert(!unclaimedRes.Allowed && unclaimedRes.ReasonCode == "unclaimed_frontier" && unclaimedRes.OwnerPolityId == 0u,
+                "StrictBlock must block unclaimed tile");
+
+            BuildPermissionResult foreignRes = TerritoryBuildPolicy.EvaluateBuildPermission(
+                ctrl.World, ctrl.Grid, LivingWorldController.PlayerPolityId, foreignPos.X, foreignPos.Z, TerritoryEnforcementMode.StrictBlock);
+            Assert(!foreignRes.Allowed && foreignRes.ReasonCode == "foreign_territory" && foreignRes.OwnerPolityId > 1u,
+                "StrictBlock must block foreign tile");
+
+            // WarnAndFriction
+            BuildPermissionResult warnUnclaimed = TerritoryBuildPolicy.EvaluateBuildPermission(
+                ctrl.World, ctrl.Grid, LivingWorldController.PlayerPolityId, unclaimedPos.X, unclaimedPos.Z, TerritoryEnforcementMode.WarnAndFriction);
+            Assert(warnUnclaimed.Allowed && warnUnclaimed.TriggersFriction && warnUnclaimed.ReasonCode == "warn_friction_unclaimed",
+                "WarnAndFriction must allow unclaimed tile with friction flag");
+
+            BuildPermissionResult warnForeign = TerritoryBuildPolicy.EvaluateBuildPermission(
+                ctrl.World, ctrl.Grid, LivingWorldController.PlayerPolityId, foreignPos.X, foreignPos.Z, TerritoryEnforcementMode.WarnAndFriction);
+            Assert(warnForeign.Allowed && warnForeign.TriggersFriction && warnForeign.ReasonCode == "warn_friction_foreign",
+                "WarnAndFriction must allow foreign tile with friction flag");
+
+            // GodBypass
+            BuildPermissionResult godUnclaimed = TerritoryBuildPolicy.EvaluateBuildPermission(
+                ctrl.World, ctrl.Grid, LivingWorldController.PlayerPolityId, unclaimedPos.X, unclaimedPos.Z, TerritoryEnforcementMode.GodBypass);
+            BuildPermissionResult godForeign = TerritoryBuildPolicy.EvaluateBuildPermission(
+                ctrl.World, ctrl.Grid, LivingWorldController.PlayerPolityId, foreignPos.X, foreignPos.Z, TerritoryEnforcementMode.GodBypass);
+            Assert(godUnclaimed.Allowed && godForeign.Allowed && godForeign.ReasonCode == "god_bypass",
+                "GodBypass must allow all tiles");
+        }
+
+        private static void TestSeedPlayerTerritory(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 202UL, cityId: "praxis-autoclaim");
+
+            var existingCityPositions = new List<(float x, float z)>();
+            var expectedTiles = new[]
+            {
+                new TileCoord(5, 8),
+                new TileCoord(6, 8),
+                new TileCoord(10, 8),
+                new TileCoord(11, 8),
+                new TileCoord(8, 5),
+                new TileCoord(8, 11)
+            };
+
+            for (int i = 0; i < expectedTiles.Length; i++)
+            {
+                Vec3 center = ctrl.Grid.TileToWorldCenter(expectedTiles[i]);
+                existingCityPositions.Add((center.X, center.Z));
+            }
+
+            // Include out-of-bounds noise to ensure safe skip
+            existingCityPositions.Add((99999f, -99999f));
+
+            int claimed = ctrl.SeedPlayerTerritoryFromPositions(existingCityPositions);
+            Assert(claimed == expectedTiles.Length, "Expected " + expectedTiles.Length + " newly claimed tiles, got " + claimed);
+
+            for (int i = 0; i < expectedTiles.Length; i++)
+            {
+                Assert(ctrl.GetTileOwner(expectedTiles[i]) == LivingWorldController.PlayerPolityId,
+                    "Expected player ownership on existing city tile " + expectedTiles[i]);
+            }
+
+            // Re-running is idempotent (0 newly claimed)
+            int claimedAgain = ctrl.SeedPlayerTerritoryFromPositions(existingCityPositions);
+            Assert(claimedAgain == 0, "Second SeedPlayerTerritoryFromPositions call must be idempotent");
+        }
+
+        private static void TestTryClaimAdjacentTile(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 303UL, cityId: "claim-test");
+
+            PolityState player = ctrl.World.Polities[LivingWorldController.PlayerPolityId];
+            long treasuryBefore = player.TreasuryMinor;
+
+            // Player initially owns 3x3 around (8,8) -> (7..9, 7..9). Tile (10,8) is adjacent and unclaimed.
+            var adjTile = new TileCoord(10, 8);
+            Assert(ctrl.GetTileOwner(adjTile) == LivingWorldController.NeutralOwnerId, "Expected (10,8) unclaimed");
+
+            // 1. Water tile rejected
+            bool waterOk = ctrl.TryClaimAdjacentTile(
+                LivingWorldController.PlayerPolityId,
+                adjTile,
+                isLandTile: _ => false,
+                chargeCivisLedger: true,
+                out _,
+                out string waterReason);
+            Assert(!waterOk && waterReason.Contains("underwater"), "Water tile claim must be rejected");
+            Assert(player.TreasuryMinor == treasuryBefore, "Failed water claim must not deduct treasury");
+
+            // 2. Non-adjacent tile rejected
+            var farTile = new TileCoord(12, 8);
+            bool farOk = ctrl.TryClaimAdjacentTile(LivingWorldController.PlayerPolityId, farTile, out _, out string farReason);
+            Assert(!farOk && farReason.Contains("adjacent"), "Non-adjacent tile claim must be rejected");
+
+            // 3. Adjacent dry tile succeeds and deducts integer cost from CivisLedger
+            bool ok = ctrl.TryClaimAdjacentTile(LivingWorldController.PlayerPolityId, adjTile, out long cost, out _);
+            Assert(ok && cost == TerritoryBuildPolicy.DefaultTileClaimCostMinor, "Adjacent dry tile claim must succeed");
+            Assert(ctrl.GetTileOwner(adjTile) == LivingWorldController.PlayerPolityId, "Claimed tile must belong to Player");
+            Assert(player.TreasuryMinor == treasuryBefore - cost, "Treasury must decrease by exact integer cost");
+            Assert(ctrl.World.Ledger.Balance("polity:1", "cash") == player.TreasuryMinor, "CivisLedger cash must match TreasuryMinor");
+
+            // 4. Foreign-owned tile rejected (paint (11,8) to polity 2)
+            var foreignAdj = new TileCoord(11, 8);
+            ctrl.PaintTile(foreignAdj, 2u);
+            bool foreignOk = ctrl.TryClaimAdjacentTile(LivingWorldController.PlayerPolityId, foreignAdj, out _, out _);
+            Assert(!foreignOk, "Foreign-owned tile claim must be rejected");
+
+            // 5. Insufficient funds rejected
+            // Drain player ledger cash below claim cost cleanly via double-entry expense
+            long drain = player.TreasuryMinor - 5000L;
+            ctrl.World.Ledger.Post("polity:1", "expense", "cash", drain, "test_drain", ctrl.World.CurrentTick);
+            player.TreasuryMinor = ctrl.World.Ledger.Balance("polity:1", "cash");
+
+            var nextAdj = new TileCoord(10, 9);
+            bool brokeOk = ctrl.TryClaimAdjacentTile(LivingWorldController.PlayerPolityId, nextAdj, out _, out string brokeReason);
+            Assert(!brokeOk && brokeReason.Contains("Insufficient"), "Insufficient funds claim must be rejected");
+            Assert(ctrl.GetTileOwner(nextAdj) == LivingWorldController.NeutralOwnerId, "Rejected claim must leave tile unclaimed");
+
+            ctrl.World.Ledger.AssertInvariants();
+        }
+
+        private static void TestPolityDevelopmentEngine(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 404UL, cityId: "ai-growth");
+
+            // 1. Starter camps emitted immediately for every non-player neighbor HQ
+            List<SettlementBuildOrder> initialOrders = ctrl.DrainPendingBuildOrders();
+            Assert(initialOrders.Count == pack.PolityArchetypes.Count,
+                "Expected starter camp build order for each neighbor polity (" + pack.PolityArchetypes.Count + "), got " + initialOrders.Count);
+
+            for (int i = 0; i < initialOrders.Count; i++)
+            {
+                SettlementBuildOrder ord = initialOrders[i];
+                Assert(ord.Kind == SettlementOrderKind.StarterCamp, "Expected StarterCamp kind");
+                Assert(ord.RoadSegments.Count == 4, "Expected 4-arm crossroad");
+                Assert(ord.FencePolylines.Count == 4, "Expected 4 corner perimeter fences");
+                Assert(ord.PropPlacements.Count >= 4, "Expected clustered props");
+            }
+
+            // Record initial neighbor tile & site counts
+            var initialTiles = new Dictionary<uint, int>();
+            foreach (PolityState p in ctrl.World.Polities.Values)
+            {
+                if (p.PolityId != LivingWorldController.PlayerPolityId)
+                {
+                    initialTiles[p.PolityId] = p.OwnedTiles.Count;
+                }
+            }
+
+            // Mark tile (0,0) as water to verify AI never claims water tiles
+            Func<TileCoord, bool> isLand = t => !(t.X == 0 && t.Y == 0);
+
+            int totalOrdersEmitted = 0;
+            int totalTilesClaimed = 0;
+            int totalSitesBuilt = 0;
+            int totalTreatiesSigned = 0;
+            long totalIncome = 0L;
+            long totalSpend = 0L;
+
+            for (int day = 0; day < 45; day++)
+            {
+                ctrl.AdvanceDay(isLand, out PolityDevelopmentTickSummary dev);
+                totalOrdersEmitted += dev.BuildOrders.Count;
+                totalTilesClaimed += dev.TilesClaimed;
+                totalSitesBuilt += dev.SitesBuilt;
+                totalTreatiesSigned += dev.TreatiesSigned;
+                totalIncome += dev.TotalIncomePostedMinor;
+                totalSpend += dev.TotalSpendPostedMinor;
+            }
+
+            Assert(totalIncome > 0L, "AI polities must earn daily integer income into CivisLedger");
+            Assert(totalSpend > 0L, "AI polities must spend real integer treasury from CivisLedger");
+            Assert(totalOrdersEmitted > 0, "Expected autonomous growth build orders");
+            Assert(totalTilesClaimed > 0, "Expected AI polities to claim adjacent dry tiles");
+            Assert(totalSitesBuilt > 0, "Expected Stage 3->4 frontier sites to be built");
+            Assert(totalTreatiesSigned > 0, "Expected inter-AI treaties to be signed");
+            Assert(ctrl.GetTileOwner(new TileCoord(0, 0)) == LivingWorldController.NeutralOwnerId, "AI must never claim water tile (0,0)");
+
+            foreach (PolityState p in ctrl.World.Polities.Values)
+            {
+                if (p.PolityId == LivingWorldController.PlayerPolityId)
+                {
+                    continue;
+                }
+
+                PolitySettlementState st = ctrl.SettlementStates[p.PolityId];
+                Assert(st.DevelopmentStage >= 4, "Expected polity #" + p.PolityId + " to reach stage 4, got " + st.DevelopmentStage);
+                Assert(p.OwnedTiles.Count > initialTiles[p.PolityId], "Expected polity #" + p.PolityId + " to expand territory");
+                Assert(p.OwnedTiles.Count <= PolityDevelopmentEngine.MaxOwnedTilesPerPolity, "Owned tiles cap exceeded");
+                Assert(st.BuiltRoadSpurs <= PolityDevelopmentEngine.MaxRoadSpursPerPolity, "Road spurs cap exceeded");
+                Assert(st.BuiltPropClusters <= PolityDevelopmentEngine.MaxPropClustersPerPolity, "Prop clusters cap exceeded");
+                Assert(ctrl.World.Ledger.Balance("polity:" + p.PolityId, "cash") == p.TreasuryMinor,
+                    "Zero ledger drift invariant failed for polity #" + p.PolityId);
+            }
+
+            ctrl.World.AssertAllInvariants();
+        }
+
+        private static void TestPolityDevelopmentAiDisabled(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(
+                MapBoundsSnapshot.VanillaFallback(),
+                pack,
+                seed: 505UL,
+                cityId: "ai-disabled",
+                sandboxSettings: new GodSandboxSettings { AiAutonomyEnabled = false });
+
+            ctrl.DrainPendingBuildOrders();
+
+            for (int d = 0; d < 25; d++)
+            {
+                ctrl.AdvanceDay(null, out PolityDevelopmentTickSummary dev);
+                Assert(dev.BuildOrders.Count == 0, "AiAutonomyEnabled=false must emit zero build orders");
+                Assert(dev.TilesClaimed == 0, "AiAutonomyEnabled=false must claim zero tiles");
+                Assert(dev.SitesBuilt == 0, "AiAutonomyEnabled=false must build zero sites");
+                Assert(dev.TotalSpendPostedMinor == 0L, "AiAutonomyEnabled=false must spend zero treasury");
+            }
+
+            ctrl.World.AssertAllInvariants();
+        }
+
+        private static void TestMapModesAndDescribeTileAt(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 606UL, cityId: "map-modes");
+
+            // Make polity 2 at war, polity 3 trade partner
+            ctrl.WhisperOfWar(LivingWorldController.PlayerPolityId, 2u);
+            ctrl.SignTreaty(LivingWorldController.PlayerPolityId, 3u, TreatyType.Trade, durationDays: 30);
+
+            TerritoryOverlaySnapshot offSnap = TerritoryOverlayBuilder.Build(ctrl.World, ctrl.Grid, CivisMapMode.Off);
+            Assert(offSnap.BorderSegments.Count == 0 && offSnap.SiteMarkers.Count == 0 && offSnap.PolityLabels.Count == 0,
+                "Off map mode must emit empty overlay snapshot");
+
+            TerritoryOverlaySnapshot dipSnap = TerritoryOverlayBuilder.Build(
+                ctrl.World, ctrl.Grid, CivisMapMode.DiplomaticStance, LivingWorldController.PlayerPolityId, 0f, ctrl.SettlementStates);
+            bool sawRedWar = false;
+            bool sawGreenTrade = false;
+            for (int i = 0; i < dipSnap.PolityLabels.Count; i++)
+            {
+                PolityLabel lbl = dipSnap.PolityLabels[i];
+                if (lbl.PolityId == 2u && lbl.ColorHex == "#EF4444") sawRedWar = true;
+                if (lbl.PolityId == 3u && lbl.ColorHex == "#22C55E") sawGreenTrade = true;
+            }
+
+            Assert(sawRedWar, "DiplomaticStance mode must color ActiveConflict polity red (#EF4444)");
+            Assert(sawGreenTrade, "DiplomaticStance mode must color Trade partner green (#22C55E)");
+
+            TerritoryOverlaySnapshot claimsSnap = TerritoryOverlayBuilder.Build(
+                ctrl.World, ctrl.Grid, CivisMapMode.BorderFrictionAndClaims, LivingWorldController.PlayerPolityId, 0f, ctrl.SettlementStates);
+            Assert(claimsSnap.ClaimableFrontierTiles.Count > 0, "BorderFrictionAndClaims mode must emit claimable frontier tiles");
+
+            // DescribeTileAt hover strings
+            Vec3 playerOrigin = ctrl.Grid.TileToWorldCenter(new TileCoord(8, 8));
+            string playerDesc = TerritoryOverlayBuilder.DescribeTileAt(
+                ctrl.World, ctrl.Grid, playerOrigin.X, playerOrigin.Z, LivingWorldController.PlayerPolityId, ctrl.SettlementStates);
+            Assert(playerDesc.Contains("Player Metropolis") && playerDesc.Contains("HQ"),
+                "Unexpected player hover string: " + playerDesc);
+
+            PolityState warPolity = ctrl.World.Polities[2u];
+            Vec3 warHqPos = ctrl.World.Sites[warPolity.HqSiteId].WorldPosition;
+            string warDesc = TerritoryOverlayBuilder.DescribeTileAt(
+                ctrl.World, ctrl.Grid, warHqPos.X, warHqPos.Z, LivingWorldController.PlayerPolityId, ctrl.SettlementStates);
+            Assert(warDesc.Contains(warPolity.Name) && warDesc.Contains("At War") && warDesc.Contains("Tier 1"),
+                "Unexpected foreign war hover string: " + warDesc);
+
+            Vec3 frontierPos = ctrl.Grid.TileToWorldCenter(new TileCoord(10, 8));
+            string frontierDesc = TerritoryOverlayBuilder.DescribeTileAt(
+                ctrl.World, ctrl.Grid, frontierPos.X, frontierPos.Z, LivingWorldController.PlayerPolityId, ctrl.SettlementStates);
+            Assert(frontierDesc.Contains("Unclaimed Frontier") && frontierDesc.Contains("$25,000"),
+                "Unexpected unclaimed frontier hover string: " + frontierDesc);
+        }
+
+        private static void TestSaveCodecM15RoundTripAndCompat(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 707UL, cityId: "m15-save");
+            ctrl.DrainPendingBuildOrders();
+
+            for (int d = 0; d < 20; d++)
+            {
+                ctrl.AdvanceDay();
+            }
+
+            ctrl.ApplySandboxSettings(new GodSandboxSettings
+            {
+                AiAutonomyEnabled = true,
+                AggressionLevel = 42,
+                GodInfiniteSupply = false,
+                OverlayVisible = true,
+                TerritoryEnforcement = TerritoryEnforcementMode.WarnAndFriction,
+                MapMode = CivisMapMode.BorderFrictionAndClaims
+            });
+
+            var envelope = new CivisMetropolisSaveEnvelope
+            {
+                ModVersion = "0.2.5",
+                ActivePackId = pack.PackId,
+                MapWorldSizeMeters = ctrl.Bounds.WorldSizeMeters,
+                MapGridDimension = ctrl.Grid.GridDimension,
+                MapIsExtended = ctrl.Bounds.IsExtendedMap,
+                MapBounds = ctrl.Bounds,
+                GodSandbox = ctrl.SandboxSettings.Clone(),
+                SettlementStates = ctrl.SnapshotSettlementStates(),
+                World = ctrl.World
+            };
+
+            byte[] payload = CivisMetropolisSaveCodec.Serialize(envelope);
+            CivisMetropolisSaveEnvelope loaded = CivisMetropolisSaveCodec.Deserialize(payload, CivisSaveLoadOptions.StrictTest());
+
+            Assert(loaded.GodSandbox.TerritoryEnforcement == TerritoryEnforcementMode.WarnAndFriction,
+                "TerritoryEnforcement must round-trip cleanly");
+            Assert(loaded.GodSandbox.MapMode == CivisMapMode.BorderFrictionAndClaims,
+                "MapMode must round-trip cleanly");
+            Assert(loaded.SettlementStates.Count == ctrl.World.Polities.Count,
+                "Expected all PolitySettlementState records restored");
+
+            // Attach restored world -> MUST emit ZERO duplicate starter camp orders!
+            var restored = new LivingWorldController();
+            restored.AttachExistingWorld(loaded.World, loaded.MapBounds, pack, loaded.GodSandbox, loaded.SettlementStates);
+            List<SettlementBuildOrder> postReloadOrders = restored.DrainPendingBuildOrders();
+            Assert(postReloadOrders.Count == 0,
+                "Reloading M1.5 save must NOT re-emit already-built starter camps (got " + postReloadOrders.Count + ")");
+
+            // Verify M1 backward compatibility (payload with god_sandbox lacking M1.5 keys & no settlement_states block)
+            string checksum = KeyedSerializer.WorldChecksum(ctrl.World);
+            byte[] legacyM1Payload;
+            using (var ms = new MemoryKeyedStream())
+            {
+                ms.Write(0x4D535643u);
+                var h = new KeyedBlockWriter();
+                h.WriteInt32(CivisMetropolisSaveCodec.FormatVersionKey, 1);
+                h.WriteString("mod_version", "0.2.0");
+                h.WriteString("core_commit_sha", CoreSelfCheck.PinnedCoreCommitSha);
+                h.WriteString("active_pack_id", "modern-default");
+                h.WriteFloat32("map_world_size_m", 8192f);
+                h.WriteInt32("map_grid_dim", 16);
+                h.WriteBool("map_is_extended", false);
+                h.WriteString("saved_utc", "2026-12-14T00:00:00Z");
+                h.WriteString("world_checksum", checksum);
+                h.WriteBlock("god_sandbox", gs =>
+                {
+                    gs.WriteBool("ai_autonomy_enabled", true);
+                    gs.WriteInt32("aggression_level", 25);
+                    gs.WriteBool("god_infinite_supply", false);
+                    gs.WriteBool("overlay_visible", true);
+                });
+                h.FlushTo(ms);
+                KeyedSerializer.WriteWorld(ctrl.World, ms);
+                legacyM1Payload = ms.ToArray();
+            }
+
+            CivisMetropolisSaveEnvelope loadedLegacy = CivisMetropolisSaveCodec.Deserialize(legacyM1Payload, CivisSaveLoadOptions.StrictTest());
+            Assert(loadedLegacy.GodSandbox.TerritoryEnforcement == TerritoryEnforcementMode.StrictBlock,
+                "Legacy M1 save must default TerritoryEnforcement to StrictBlock");
+            Assert(loadedLegacy.GodSandbox.MapMode == CivisMapMode.Political,
+                "Legacy M1 save must default MapMode to Political");
+            Assert(loadedLegacy.SettlementStates.Count == 0,
+                "Legacy M1 save without settlement_states block must deserialize cleanly");
+        }
+
+        private static void TestDefectInjectionM15(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 808UL, cityId: "defect-m15");
+
+            // 1. Null guards on TerritoryBuildPolicy
+            AssertThrows<ArgumentNullException>(
+                () => TerritoryBuildPolicy.EvaluateBuildPermission(null, ctrl.Grid, 1u, 0f, 0f, TerritoryEnforcementMode.StrictBlock),
+                "Null world in EvaluateBuildPermission must throw");
+            AssertThrows<ArgumentNullException>(
+                () => TerritoryBuildPolicy.EvaluateBuildPermission(ctrl.World, null, 1u, 0f, 0f, TerritoryEnforcementMode.StrictBlock),
+                "Null grid in EvaluateBuildPermission must throw");
+
+            // 2. Out-of-bounds rejected in StrictBlock
+            BuildPermissionResult oob = TerritoryBuildPolicy.EvaluateBuildPermission(
+                ctrl.World, ctrl.Grid, 1u, 99999f, 99999f, TerritoryEnforcementMode.StrictBlock);
+            Assert(!oob.Allowed && oob.ReasonCode == "out_of_bounds", "Out-of-bounds must be blocked in StrictBlock");
+
+            // 3. Hard settlement caps enforced even when a polity is pre-saturated and ticked 100 days
+            PolityState neighbor = ctrl.World.Polities[2u];
+            PolitySettlementState state = ctrl.SettlementStates[2u];
+            state.BuiltRoadSpurs = PolityDevelopmentEngine.MaxRoadSpursPerPolity;
+            state.BuiltPropClusters = PolityDevelopmentEngine.MaxPropClustersPerPolity;
+
+            // Flood treasury so money is never the bottleneck
+            ctrl.World.Ledger.Post("polity:2", "cash", "revenue", 50000000L, "cap_test_grant", ctrl.World.CurrentTick);
+            neighbor.TreasuryMinor = ctrl.World.Ledger.Balance("polity:2", "cash");
+
+            for (int d = 0; d < 100; d++)
+            {
+                ctrl.AdvanceDay();
+            }
+
+            Assert(state.BuiltRoadSpurs == PolityDevelopmentEngine.MaxRoadSpursPerPolity,
+                "BuiltRoadSpurs cap violated: " + state.BuiltRoadSpurs);
+            Assert(state.BuiltPropClusters == PolityDevelopmentEngine.MaxPropClustersPerPolity,
+                "BuiltPropClusters cap violated: " + state.BuiltPropClusters);
+            Assert(neighbor.OwnedTiles.Count <= PolityDevelopmentEngine.MaxOwnedTilesPerPolity,
+                "MaxOwnedTilesPerPolity cap violated: " + neighbor.OwnedTiles.Count);
+
+            ctrl.World.AssertAllInvariants();
+        }
+    }
+}

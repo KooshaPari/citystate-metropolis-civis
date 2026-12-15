@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Reflection;
 using Civis.Metropolis.CoreAdapter;
+using Civis.Metropolis.Mod.HarmonyShims;
 using UnityEngine;
 using Wsii.Civis.Core;
 
@@ -13,15 +15,16 @@ namespace Civis.Metropolis.Mod
     {
         public bool diagnosticLogging = true;
         public bool defaultOverlayVisible = true;
+        public int defaultTerritoryEnforcement = (int)TerritoryEnforcementMode.StrictBlock;
     }
 
     /// <summary>
-    /// Citystate Metropolis entry point for Civis Metropolis (Phase M1 — Living World Layer).
-    /// Zero Harmony patches; uses official SGModAPI, SGModDraw, SGModUIResources, SGModEdit, and Raycaster.
+    /// Citystate Metropolis entry point for Civis Metropolis (Phase M1.5 — Playtest Feedback Upgrade:
+    /// Native Docked UX, Sovereign Territory Build Gating, Physical Starter Camps & Autonomous AI).
     /// </summary>
     public sealed class CivisMetropolisMod : SGCodeMod
     {
-        public const string ModVersion = "0.2.0";
+        public const string ModVersion = "0.2.5";
         private const string LogPrefix = "[CivisMetropolis] ";
 
         public static CivisMetropolisMod Instance { get; private set; }
@@ -39,12 +42,15 @@ namespace Civis.Metropolis.Mod
         public LivingWorldController Controller { get; private set; }
         public TerritoryOverlayRenderer OverlayRenderer { get; private set; }
         public WorldBoxGodTool GodTool { get; private set; }
+        public DockedCivisToolbarUI DockedToolbar { get; private set; }
+        public DockedDiplomacyDrawerUI DiplomacyDrawer { get; private set; }
+        public AiSettlementBuilder SettlementBuilder { get; private set; }
 
-        private WorldBoxGodToolbarUI _godToolbarUI;
         private GameObject _sceneHost;
         private MapBoundsSnapshot _liveBounds;
         private CivisWorldState _loadedWorld;
         private GodSandboxSettings _loadedSandbox;
+        private List<PolitySettlementState> _loadedSettlements;
         private bool _loadedFromSaveFile;
 
         public override void OnLoad()
@@ -103,14 +109,17 @@ namespace Civis.Metropolis.Mod
                 throw;
             }
 
+            // Install fail-soft Harmony sovereign territory build gating patches
+            TerritoryBuildGateShim.Install(this);
+
             // Register rebindable hotkeys (avoiding F7 Mod Console and F8)
             OverlayKey = SGModAPI.RegisterKey(this, "civis_overlay_toggle", "Civis: Toggle Territory Overlay", KeyCode.F9);
-            PanelKey = SGModAPI.RegisterKey(this, "civis_god_panel", "Civis: God & Diplomacy Panel", KeyCode.F10);
+            PanelKey = SGModAPI.RegisterKey(this, "civis_god_panel", "Civis: Territory & Diplomacy Strip", KeyCode.F10);
 
             // Subscribe once in OnLoad (wrapped in try/catch by game; guarded internally too)
             SGModAPI.DayPassed += OnDayPassed;
 
-            Log(LogPrefix + "M1 Living World initialized (hotkeys: Overlay=F9, GodPanel=F10; DayPassed subscribed).");
+            Log(LogPrefix + "M1.5 initialized (hotkeys: Overlay=F9, CivisTool=F10; Harmony=" + TerritoryBuildGateShim.StatusSummary + ").");
         }
 
         public override void OnSceneReady()
@@ -128,10 +137,15 @@ namespace Civis.Metropolis.Mod
                 GodTool.enabled = false;
                 _sceneHost.AddComponent<CivisHotkeyController>();
 
-                _godToolbarUI = new WorldBoxGodToolbarUI(this);
+                DockedToolbar = new DockedCivisToolbarUI(this);
+                DiplomacyDrawer = new DockedDiplomacyDrawerUI(this);
+                SettlementBuilder = new AiSettlementBuilder(this);
 
                 Sprite toolIcon = LoadToolbarSprite();
-                SGModAPI.AddToolButton(toolIcon, "Civis God & Diplomacy (" + FormatKeyLabel(PanelKey, "F10") + ")", ToggleGodPanel);
+                SGModAPI.AddToolButton(
+                    toolIcon,
+                    "Civis: Territory & Diplomacy (" + FormatKeyLabel(PanelKey, "F10") + ")",
+                    ToggleCivisTool);
             }
             catch (Exception ex)
             {
@@ -140,7 +154,7 @@ namespace Civis.Metropolis.Mod
 
             if (_settings != null && _settings.diagnosticLogging)
             {
-                Log(LogPrefix + "OnSceneReady: per-city state reset and M1 scene host ready.");
+                Log(LogPrefix + "OnSceneReady: per-city state reset and M1.5 docked UI ready.");
             }
         }
 
@@ -160,22 +174,25 @@ namespace Civis.Metropolis.Mod
                 {
                     _loadedWorld = envelope.World;
                     _loadedSandbox = envelope.GodSandbox ?? new GodSandboxSettings();
+                    _loadedSettlements = envelope.SettlementStates ?? new List<PolitySettlementState>();
                     _loadedFromSaveFile = true;
                     Log(LogPrefix + "Loaded civis-state.dat from save (v" + envelope.FormatVersion
                         + ", tick=" + _loadedWorld.CurrentTick
                         + ", polities=" + _loadedWorld.Polities.Count
-                        + ", overlay=" + _loadedSandbox.OverlayVisible
+                        + ", settlements=" + _loadedSettlements.Count
+                        + ", enforcement=" + _loadedSandbox.TerritoryEnforcement
                         + ", checksum=" + ShortChecksum(envelope.WorldChecksum) + ").");
                 }
                 else if (_settings != null && _settings.diagnosticLogging)
                 {
-                    Log(LogPrefix + "No existing civis-state.dat in save folder; clean M1 world seed pending OnCityReady.");
+                    Log(LogPrefix + "No existing civis-state.dat in save folder; clean M1.5 seed + auto-claim pending OnCityReady.");
                 }
             }
             catch (Exception ex)
             {
                 _loadedWorld = null;
                 _loadedSandbox = null;
+                _loadedSettlements = null;
                 _loadedFromSaveFile = false;
                 LogError(LogPrefix + "Failed to load civis-state.dat from '" + folder + "': " + ex.Message);
             }
@@ -187,19 +204,41 @@ namespace Civis.Metropolis.Mod
             string cityId = ResolveCityId();
             Controller = new LivingWorldController();
 
+            if (SettlementBuilder == null)
+            {
+                SettlementBuilder = new AiSettlementBuilder(this);
+            }
+
+            SettlementBuilder.InitializeCatalog();
+            SettlementBuilder.ClearQueue();
+
             if (_loadedWorld != null && _loadedFromSaveFile)
             {
-                Controller.AttachExistingWorld(_loadedWorld, _liveBounds, _activePack, _loadedSandbox);
+                Controller.AttachExistingWorld(_loadedWorld, _liveBounds, _activePack, _loadedSandbox, _loadedSettlements);
             }
             else
             {
+                TerritoryEnforcementMode defaultEnforcement = Enum.IsDefined(typeof(TerritoryEnforcementMode), _settings.defaultTerritoryEnforcement)
+                    ? (TerritoryEnforcementMode)_settings.defaultTerritoryEnforcement
+                    : TerritoryEnforcementMode.StrictBlock;
+
                 var initialSettings = new GodSandboxSettings
                 {
-                    OverlayVisible = _settings != null ? _settings.defaultOverlayVisible : true
+                    OverlayVisible = _settings != null ? _settings.defaultOverlayVisible : true,
+                    TerritoryEnforcement = defaultEnforcement,
+                    MapMode = (_settings != null && !_settings.defaultOverlayVisible) ? CivisMapMode.Off : CivisMapMode.Political
                 };
+
                 ulong seed = DeriveSeedFromCityId(cityId);
                 Controller.InitializeNewWorld(_liveBounds, _activePack, seed, cityId, initialSettings);
+
+                // Auto-claim every tile containing existing player lots, roads, and props
+                // so pre-existing saves (e.g. Praxis_CivisTest) start 100% inside Player borders!
+                SettlementBuilder.AutoClaimExistingCityForPlayer(Controller);
             }
+
+            // Enqueue any newly emitted starter camp orders (zero duplicates on M1.5 save reload!)
+            EnqueuePendingSettlementOrders();
 
             if (OverlayRenderer != null)
             {
@@ -208,7 +247,8 @@ namespace Civis.Metropolis.Mod
                 OverlayRenderer.RenderIfDirty(Controller);
             }
 
-            _godToolbarUI?.Refresh();
+            DockedToolbar?.Refresh();
+            DiplomacyDrawer?.Refresh();
 
             string mode = _loadedFromSaveFile
                 ? "restored-from-civis-state"
@@ -218,6 +258,8 @@ namespace Civis.Metropolis.Mod
                 + ", tileGrid=" + Controller.Grid.GridDimension + "x" + Controller.Grid.GridDimension
                 + ", polities=" + Controller.World.Polities.Count
                 + ", sites=" + Controller.World.Sites.Count
+                + ", queuedCamps=" + SettlementBuilder.QueuedOrderCount
+                + ", enforcement=" + Controller.SandboxSettings.TerritoryEnforcement
                 + ", day=" + Controller.DayCount + ".");
         }
 
@@ -242,6 +284,7 @@ namespace Civis.Metropolis.Mod
                     MapIsExtended = bounds.IsExtendedMap,
                     MapBounds = bounds,
                     GodSandbox = Controller.SandboxSettings.Clone(),
+                    SettlementStates = Controller.SnapshotSettlementStates(),
                     SavedUtc = DateTime.UtcNow.ToString("O"),
                     World = Controller.World
                 };
@@ -251,7 +294,8 @@ namespace Civis.Metropolis.Mod
                 {
                     Log(LogPrefix + "Saved civis-state.dat atomically to " + writtenPath
                         + " (day=" + Controller.DayCount
-                        + ", polities=" + Controller.World.Polities.Count + ").");
+                        + ", polities=" + Controller.World.Polities.Count
+                        + ", settlements=" + envelope.SettlementStates.Count + ").");
                 }
             }
             catch (Exception ex)
@@ -266,7 +310,7 @@ namespace Civis.Metropolis.Mod
             ResetPerCityState();
             if (_settings != null && _settings.diagnosticLogging)
             {
-                Log(LogPrefix + "OnSceneUnloading: M1 resources disposed and per-city state cleared.");
+                Log(LogPrefix + "OnSceneUnloading: M1.5 resources disposed and per-city state cleared.");
             }
         }
 
@@ -278,9 +322,7 @@ namespace Civis.Metropolis.Mod
             }
 
             string commitSha = GetAssemblyMetadata("CivisModCommitSha", "dev-local");
-            string selfCheckStatus = _selfCheckReport != null
-                ? _selfCheckReport.SummaryLine
-                : "NOT RUN";
+            string selfCheckStatus = _selfCheckReport != null ? _selfCheckReport.SummaryLine : "NOT RUN";
             string packSummary = _activePack != null
                 ? (_activePack.PackId + " (" + _activePack.DisplayName + ") — "
                     + _activePack.Units.Count + " units, "
@@ -291,32 +333,49 @@ namespace Civis.Metropolis.Mod
                 ? _liveBounds.FormatSummary()
                 : "No city loaded yet (discovered live on OnCityReady)";
 
-            ui.AddHeader("Civis Metropolis — Visual Load Proof");
+            ui.AddHeader("Civis Metropolis — M1.5 Status & Health");
             ui.AddText("Mod Version: v" + ModVersion + "  |  Commit: " + commitSha);
             ui.AddText("Pinned Core: Wsii.Civis.Core @ " + CoreSelfCheck.PinnedCoreShortSha + " (netstandard2.1)");
             ui.AddText("CoreSelfCheck: " + selfCheckStatus);
+            ui.AddText("Territory Gate Harmony Shims: " + TerritoryBuildGateShim.StatusSummary);
             ui.AddText("Active Data Pack: " + packSummary);
             ui.AddText("Live Map Bounds: " + boundsSummary);
 
-            ui.AddHeader("M1 Living World & WorldBox God Controls");
+            ui.AddHeader("Territory Build Gating & Living World");
             if (Controller != null && Controller.IsInitialized)
             {
                 ui.AddText(
                     "Active Day: " + Controller.DayCount
                     + "  |  Polities: " + Controller.World.Polities.Count
                     + "  |  Sites: " + Controller.World.Sites.Count
-                    + "  |  Relations: " + Controller.World.Relations.Count);
+                    + "  |  Camps Built: " + (SettlementBuilder != null ? SettlementBuilder.ExecutedOrdersCount : 0));
             }
             else
             {
-                ui.AddText("Living World Status: Idle (load or start a city to seed neutral polities).");
+                ui.AddText("Living World Status: Idle (load or start a city to seed polities & camps).");
             }
 
             ui.AddText(
-                "Hotkeys (rebind in Settings > Input > Mods): Territory Overlay = "
+                "Hotkeys (rebind in Settings > Input > Mods): Overlay = "
                 + FormatKeyLabel(OverlayKey, "F9")
-                + "  |  God & Diplomacy Panel = "
+                + "  |  Civis Docked Strip = "
                 + FormatKeyLabel(PanelKey, "F10"));
+
+            TerritoryEnforcementMode curEnf = Controller != null && Controller.IsInitialized
+                ? Controller.SandboxSettings.TerritoryEnforcement
+                : (TerritoryEnforcementMode)_settings.defaultTerritoryEnforcement;
+
+            ui.AddDropdown(
+                "Territory Enforcement",
+                new List<string> { "StrictBlock (Sovereign Borders)", "WarnAndFriction (Allow + Tension)", "GodBypass (Unrestricted)" },
+                (int)curEnf,
+                idx =>
+                {
+                    TerritoryEnforcementMode mode = Enum.IsDefined(typeof(TerritoryEnforcementMode), idx)
+                        ? (TerritoryEnforcementMode)idx
+                        : TerritoryEnforcementMode.StrictBlock;
+                    SetTerritoryEnforcement(mode);
+                });
 
             bool currentOverlay = Controller != null && Controller.IsInitialized
                 ? Controller.SandboxSettings.OverlayVisible
@@ -327,16 +386,11 @@ namespace Civis.Metropolis.Mod
                 SGModSettings.Save(this, _settings);
                 if (Controller != null && Controller.IsInitialized)
                 {
-                    GodSandboxSettings updated = Controller.SandboxSettings.Clone();
-                    updated.OverlayVisible = enabled;
-                    Controller.ApplySandboxSettings(updated);
-                    OverlayRenderer?.SyncVisibility(enabled);
-                    OverlayRenderer?.MarkDirty();
-                    _godToolbarUI?.Refresh();
+                    SetMapMode(enabled ? CivisMapMode.Political : CivisMapMode.Off);
                 }
             });
 
-            ui.AddButton("Open / Toggle Civis God & Diplomacy Panel", ToggleGodPanel);
+            ui.AddButton("Open / Toggle Civis Territory & Diplomacy Tool", ToggleCivisTool);
 
             ui.AddHeader("Diagnostics & Persistence");
             ui.AddToggle("Enable Diagnostic Logging (F7 Mod Console)", _settings.diagnosticLogging, enabled =>
@@ -355,7 +409,39 @@ namespace Civis.Metropolis.Mod
             });
         }
 
-        public void ToggleTerritoryOverlay()
+        public void ToggleCivisTool()
+        {
+            if (GodTool == null)
+            {
+                return;
+            }
+
+            if (SGModAPI.ActiveTool == GodTool)
+            {
+                SGModAPI.CloseTool();
+            }
+            else
+            {
+                SGModAPI.OpenTool(GodTool);
+            }
+        }
+
+        public void OnCivisToolOpened()
+        {
+            DockedToolbar?.SetOpen(true);
+        }
+
+        public void OnCivisToolClosed()
+        {
+            DockedToolbar?.SetOpen(false);
+        }
+
+        public void ToggleDiplomacyDrawer()
+        {
+            DiplomacyDrawer?.Toggle();
+        }
+
+        public void SetMapMode(CivisMapMode mode)
         {
             if (Controller == null || !Controller.IsInitialized)
             {
@@ -363,28 +449,109 @@ namespace Civis.Metropolis.Mod
             }
 
             GodSandboxSettings updated = Controller.SandboxSettings.Clone();
-            updated.OverlayVisible = !updated.OverlayVisible;
+            updated.MapMode = mode;
+            updated.OverlayVisible = mode != CivisMapMode.Off;
             Controller.ApplySandboxSettings(updated);
+
             OverlayRenderer?.SyncVisibility(updated.OverlayVisible);
             OverlayRenderer?.MarkDirty();
-            _godToolbarUI?.Refresh();
-            SGModAPI.Notify("Civis Territory Overlay: " + (updated.OverlayVisible ? "VISIBLE" : "HIDDEN"), 2.5f);
+            DockedToolbar?.Refresh();
+            DiplomacyDrawer?.Refresh();
         }
 
-        public void ToggleGodPanel()
+        public void SetTerritoryEnforcement(TerritoryEnforcementMode mode)
         {
-            if (_godToolbarUI == null)
+            _settings.defaultTerritoryEnforcement = (int)mode;
+            SGModSettings.Save(this, _settings);
+
+            if (Controller != null && Controller.IsInitialized)
+            {
+                GodSandboxSettings updated = Controller.SandboxSettings.Clone();
+                updated.TerritoryEnforcement = mode;
+                Controller.ApplySandboxSettings(updated);
+                DockedToolbar?.Refresh();
+                DiplomacyDrawer?.Refresh();
+                SGModAPI.Notify("Civis Territory Enforcement: " + mode, 2.5f);
+            }
+        }
+
+        public void ToggleTerritoryOverlay()
+        {
+            if (Controller == null || !Controller.IsInitialized)
             {
                 return;
             }
 
-            _godToolbarUI.Toggle();
+            CivisMapMode next = Controller.SandboxSettings.OverlayVisible
+                ? CivisMapMode.Off
+                : (Controller.SandboxSettings.MapMode == CivisMapMode.Off
+                    ? CivisMapMode.Political
+                    : Controller.SandboxSettings.MapMode);
+
+            SetMapMode(next);
+            SGModAPI.Notify("Civis Map Overlay: " + next, 2.5f);
+        }
+
+        public bool TryPlayerClaimTile(TileCoord tile, Vector3 hitPoint)
+        {
+            if (Controller == null || !Controller.IsInitialized)
+            {
+                return false;
+            }
+
+            long claimCost = TerritoryBuildPolicy.ComputeTileClaimCost(Controller.World, LivingWorldController.PlayerPolityId);
+            if (Budget._ != null && !Budget._.CanAfford(claimCost))
+            {
+                try { SFX._?.PlayUI("wrong"); } catch { }
+                SGModAPI.Notify("Insufficient city funds to claim tile (need $"
+                    + claimCost.ToString("N0", CultureInfo.InvariantCulture) + ").", 3f);
+                return false;
+            }
+
+            bool claimed = Controller.TryClaimAdjacentTile(
+                LivingWorldController.PlayerPolityId,
+                tile,
+                t => SettlementBuilder == null || SettlementBuilder.IsTileDryLand(Controller.Grid, t),
+                chargeCivisLedger: false,
+                out long actualCost,
+                out string reason);
+
+            if (!claimed)
+            {
+                try { SFX._?.PlayUI("wrong"); } catch { }
+                SGModAPI.Notify(reason, 3f);
+                return false;
+            }
+
+            if (Budget._ != null && actualCost > 0L)
+            {
+                Budget._.Charge(actualCost);
+            }
+
+            try { SFX._?.PlayUI("click"); } catch { }
+            NotifyWorldMutated(reason);
+            return true;
+        }
+
+        public void EnqueuePendingSettlementOrders()
+        {
+            if (Controller == null || SettlementBuilder == null)
+            {
+                return;
+            }
+
+            List<SettlementBuildOrder> orders = Controller.DrainPendingBuildOrders();
+            if (orders.Count > 0)
+            {
+                SettlementBuilder.EnqueueRange(orders);
+            }
         }
 
         public void NotifyWorldMutated(string toastMessage)
         {
             OverlayRenderer?.MarkDirty();
-            _godToolbarUI?.Refresh();
+            DockedToolbar?.Refresh();
+            DiplomacyDrawer?.Refresh();
             if (!string.IsNullOrWhiteSpace(toastMessage))
             {
                 SGModAPI.Notify(toastMessage, 3.5f);
@@ -402,26 +569,68 @@ namespace Civis.Metropolis.Mod
                 return;
             }
 
-            DiplomacyTickSummary summary = Controller.AdvanceDay();
-            OverlayRenderer?.MarkDirty();
-            _godToolbarUI?.Refresh();
+            Func<TileCoord, bool> dryLandCheck = SettlementBuilder != null
+                ? (Func<TileCoord, bool>)(t => SettlementBuilder.IsTileDryLand(Controller.Grid, t))
+                : null;
 
-            if (_settings != null && _settings.diagnosticLogging && (summary.EscalationsTriggered > 0 || summary.DeescalationsCompleted > 0 || summary.TreatiesExpired > 0))
+            DiplomacyTickSummary dipSummary = Controller.AdvanceDay(dryLandCheck, out PolityDevelopmentTickSummary devSummary);
+            EnqueuePendingSettlementOrders();
+
+            OverlayRenderer?.MarkDirty();
+            DockedToolbar?.Refresh();
+            DiplomacyDrawer?.Refresh();
+
+            if (devSummary != null && (devSummary.TilesClaimed > 0 || devSummary.SitesBuilt > 0 || devSummary.TreatiesSigned > 0))
+            {
+                string alert = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Civis Day {0}: AI claimed {1} tile(s), built {2} outpost(s), signed {3} treaty(ies).",
+                    Controller.DayCount,
+                    devSummary.TilesClaimed,
+                    devSummary.SitesBuilt,
+                    devSummary.TreatiesSigned);
+                SGModAPI.Notify(alert, 3.5f);
+
+                if (_settings != null && _settings.diagnosticLogging)
+                {
+                    Log(LogPrefix + alert);
+                }
+            }
+
+            if (_settings != null && _settings.diagnosticLogging
+                && (dipSummary.EscalationsTriggered > 0 || dipSummary.DeescalationsCompleted > 0 || dipSummary.TreatiesExpired > 0))
             {
                 Log(LogPrefix + "Day " + Controller.DayCount
-                    + " diplomacy tick: relations=" + summary.RelationsEvaluated
-                    + ", escalations=" + summary.EscalationsTriggered
-                    + ", deescalations=" + summary.DeescalationsCompleted
-                    + ", expired=" + summary.TreatiesExpired + ".");
+                    + " diplomacy tick: relations=" + dipSummary.RelationsEvaluated
+                    + ", escalations=" + dipSummary.EscalationsTriggered
+                    + ", deescalations=" + dipSummary.DeescalationsCompleted
+                    + ", expired=" + dipSummary.TreatiesExpired + ".");
             }
         }
 
         private void CleanupSceneResources()
         {
-            if (_godToolbarUI != null)
+            if (SGModAPI.ActiveTool == GodTool && GodTool != null)
             {
-                _godToolbarUI.Dispose();
-                _godToolbarUI = null;
+                try { SGModAPI.CloseTool(); } catch { }
+            }
+
+            if (DockedToolbar != null)
+            {
+                DockedToolbar.Dispose();
+                DockedToolbar = null;
+            }
+
+            if (DiplomacyDrawer != null)
+            {
+                DiplomacyDrawer.Dispose();
+                DiplomacyDrawer = null;
+            }
+
+            if (SettlementBuilder != null)
+            {
+                SettlementBuilder.ClearQueue();
+                SettlementBuilder = null;
             }
 
             if (OverlayRenderer != null)
@@ -445,6 +654,7 @@ namespace Civis.Metropolis.Mod
             _liveBounds = null;
             _loadedWorld = null;
             _loadedSandbox = null;
+            _loadedSettlements = null;
             _loadedFromSaveFile = false;
         }
 

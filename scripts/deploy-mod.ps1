@@ -72,8 +72,9 @@ $coreDll = $coreDllCandidates | Where-Object { -not [string]::IsNullOrWhiteSpace
 $modJson = Join-Path $repoRoot "src\Civis.Metropolis.Mod\mod.json"
 $previewPng = Join-Path $repoRoot "src\Civis.Metropolis.Mod\preview.png"
 $packJson = Join-Path $repoRoot "data\packs\modern-default\pack.json"
+$locEnJson = Join-Path $repoRoot "src\Civis.Metropolis.Mod\Loc\English.json"
 
-foreach ($required in @($modDll, $adapterDll, $coreDll, $modJson, $previewPng, $packJson)) {
+foreach ($required in @($modDll, $adapterDll, $coreDll, $modJson, $previewPng, $packJson, $locEnJson)) {
     if ([string]::IsNullOrWhiteSpace($required) -or -not (Test-Path $required)) {
         throw "Required deployment artifact missing: '$required'"
     }
@@ -83,6 +84,7 @@ $stageDir = Join-Path $backupRoot ("stage-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $stageDir "lib") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $stageDir "data\packs\modern-default") -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $stageDir "Loc") -Force | Out-Null
 
 try {
     Copy-Item $modDll (Join-Path $stageDir "Civis.Metropolis.Mod.dll") -Force
@@ -91,6 +93,7 @@ try {
     Copy-Item $coreDll (Join-Path $stageDir "lib\Wsii.Civis.Core.dll") -Force
     Copy-Item $adapterDll (Join-Path $stageDir "lib\Civis.Metropolis.CoreAdapter.dll") -Force
     Copy-Item $packJson (Join-Path $stageDir "data\packs\modern-default\pack.json") -Force
+    Copy-Item $locEnJson (Join-Path $stageDir "Loc\English.json") -Force
 
     # Guard: ensure zero forbidden game/Unity DLLs were staged
     $forbidden = @("Assembly-CSharp.dll", "0Harmony.dll", "Newtonsoft.Json.dll", "MemoryPack.dll")

@@ -29,6 +29,10 @@ namespace Civis.Metropolis.CoreAdapter
 
         public bool OverlayVisible { get; set; } = true;
 
+        public TerritoryEnforcementMode TerritoryEnforcement { get; set; } = TerritoryEnforcementMode.StrictBlock;
+
+        public CivisMapMode MapMode { get; set; } = CivisMapMode.Political;
+
         public GodSandboxSettings Clone()
         {
             return new GodSandboxSettings
@@ -36,7 +40,9 @@ namespace Civis.Metropolis.CoreAdapter
                 AiAutonomyEnabled = AiAutonomyEnabled,
                 AggressionLevel = AggressionLevel,
                 GodInfiniteSupply = GodInfiniteSupply,
-                OverlayVisible = OverlayVisible
+                OverlayVisible = OverlayVisible,
+                TerritoryEnforcement = TerritoryEnforcement,
+                MapMode = MapMode
             };
         }
 
@@ -50,7 +56,9 @@ namespace Civis.Metropolis.CoreAdapter
             return AiAutonomyEnabled == other.AiAutonomyEnabled
                 && AggressionLevel == other.AggressionLevel
                 && GodInfiniteSupply == other.GodInfiniteSupply
-                && OverlayVisible == other.OverlayVisible;
+                && OverlayVisible == other.OverlayVisible
+                && TerritoryEnforcement == other.TerritoryEnforcement
+                && MapMode == other.MapMode;
         }
     }
 }

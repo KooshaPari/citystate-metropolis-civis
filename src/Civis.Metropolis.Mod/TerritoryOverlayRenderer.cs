@@ -8,7 +8,8 @@ namespace Civis.Metropolis.Mod
 {
     /// <summary>
     /// Renders Civis Metropolis living-world territory borders, physical site rings/markers,
-    /// and polity centroid labels using Citystate Metropolis's native SGModDraw API.
+    /// polity centroid labels, claimable frontier markers, and lightweight native cursor
+    /// territory badges using Citystate Metropolis's native SGModDraw API.
     /// Grounded dynamically to SGModEdit.GroundHeight(point) + 2f.
     /// </summary>
     public sealed class TerritoryOverlayRenderer : IDisposable
@@ -17,11 +18,17 @@ namespace Civis.Metropolis.Mod
         private const float BorderLineWidthMeters = 8f;
         private const float SiteCircleWidthMeters = 4.5f;
         private const float BorderInsetMeters = 4f;
+        private const float HoverMoveThresholdSq = 16f; // 4m movement threshold
 
         private SGModDraw _territoryDraw;
         private SGModDraw _cursorDraw;
+        private SGModDraw _hoverDraw;
         private bool _dirty = true;
         private bool _disposed;
+
+        private bool _hasHoverState;
+        private TileCoord _lastHoverTile;
+        private Vector3 _lastHoverPoint;
 
         public bool Visible
         {
@@ -39,13 +46,16 @@ namespace Civis.Metropolis.Mod
         {
             _territoryDraw = new SGModDraw();
             _cursorDraw = new SGModDraw();
+            _hoverDraw = new SGModDraw();
             _territoryDraw.visible = true;
             _cursorDraw.visible = true;
+            _hoverDraw.visible = true;
         }
 
         public void MarkDirty()
         {
             _dirty = true;
+            _hasHoverState = false;
         }
 
         public void SyncVisibility(bool visible)
@@ -64,7 +74,11 @@ namespace Civis.Metropolis.Mod
             }
 
             _dirty = false;
-            bool shouldShow = controller.SandboxSettings == null || controller.SandboxSettings.OverlayVisible;
+            CivisMapMode mapMode = (controller.SandboxSettings == null || !controller.SandboxSettings.OverlayVisible)
+                ? CivisMapMode.Off
+                : controller.SandboxSettings.MapMode;
+
+            bool shouldShow = mapMode != CivisMapMode.Off;
             _territoryDraw.visible = shouldShow;
             _territoryDraw.Clear();
 
@@ -76,8 +90,10 @@ namespace Civis.Metropolis.Mod
             TerritoryOverlaySnapshot snapshot = TerritoryOverlayBuilder.Build(
                 controller.World,
                 controller.Grid,
+                mapMode,
                 LivingWorldController.PlayerPolityId,
-                BorderInsetMeters);
+                BorderInsetMeters,
+                controller.SettlementStates);
 
             IReadOnlyList<BorderSegment> segments = snapshot.BorderSegments;
             for (int i = 0; i < segments.Count; i++)
@@ -112,6 +128,85 @@ namespace Civis.Metropolis.Mod
                 string relSuffix = label.IsPlayer ? "[PLAYER]" : ("[" + label.RelationToPlayer + "]");
                 string text = label.Name + " (" + label.TileCount + "t) " + relSuffix;
                 _territoryDraw.Label(pos, text, color);
+            }
+
+            // In BorderFrictionAndClaims mode, highlight claimable adjacent dry frontier tiles cleanly
+            if (mapMode == CivisMapMode.BorderFrictionAndClaims && snapshot.ClaimableFrontierTiles.Count > 0)
+            {
+                Color claimCyan = new Color(0.22f, 0.74f, 0.97f);
+                for (int i = 0; i < snapshot.ClaimableFrontierTiles.Count; i++)
+                {
+                    TileCoord tile = snapshot.ClaimableFrontierTiles[i];
+                    Vec3 c = controller.Grid.TileToWorldCenter(tile);
+                    Vector3 worldCenter = new Vector3(c.X, SampleGroundY(c.X, c.Z), c.Z);
+                    if (!AiSettlementBuilder.IsDryLand(worldCenter))
+                    {
+                        continue;
+                    }
+
+                    _territoryDraw.Circle(worldCenter, 28f, claimCyan, 3.5f);
+                    _territoryDraw.Label(worldCenter + Vector3.up * 10f, "CLAIM $25k", claimCyan);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Draws a lightweight native world-space cursor territory badge via SGModDraw.Label
+        /// (never spams SGModAPI.Notify). Only redraws when hovered tile or cursor position changes.
+        /// </summary>
+        public void UpdateCursorHoverBadge(LivingWorldController controller, Vector3 hitPoint)
+        {
+            if (_disposed || _hoverDraw == null || controller == null || !controller.IsInitialized)
+            {
+                return;
+            }
+
+            TileCoord tile = controller.Grid.WorldToTile(new Vec3(hitPoint.x, hitPoint.y, hitPoint.z));
+            Vector3 delta = hitPoint - _lastHoverPoint;
+            if (_hasHoverState && tile.Equals(_lastHoverTile) && delta.sqrMagnitude < HoverMoveThresholdSq)
+            {
+                return;
+            }
+
+            string text = TerritoryOverlayBuilder.DescribeTileAt(
+                controller.World,
+                controller.Grid,
+                hitPoint.x,
+                hitPoint.z,
+                LivingWorldController.PlayerPolityId,
+                controller.SettlementStates);
+
+            if (string.IsNullOrEmpty(text))
+            {
+                ClearHoverBadge();
+                return;
+            }
+
+            uint ownerId = controller.GetTileOwner(tile);
+            Color badgeColor = Color.white;
+            if (ownerId == LivingWorldController.NeutralOwnerId)
+            {
+                badgeColor = new Color(0.75f, 0.92f, 1f);
+            }
+            else if (controller.World.Polities.TryGetValue(ownerId, out PolityState owner))
+            {
+                badgeColor = ParseColor(owner.ColorHex, Color.white);
+            }
+
+            _hoverDraw.Clear();
+            _hoverDraw.Label(hitPoint + Vector3.up * 4f, text, badgeColor);
+
+            _hasHoverState = true;
+            _lastHoverTile = tile;
+            _lastHoverPoint = hitPoint;
+        }
+
+        public void ClearHoverBadge()
+        {
+            if (!_disposed && _hoverDraw != null && _hasHoverState)
+            {
+                _hoverDraw.Clear();
+                _hasHoverState = false;
             }
         }
 
@@ -169,6 +264,12 @@ namespace Civis.Metropolis.Mod
             {
                 try { _cursorDraw.Dispose(); } catch { }
                 _cursorDraw = null;
+            }
+
+            if (_hoverDraw != null)
+            {
+                try { _hoverDraw.Dispose(); } catch { }
+                _hoverDraw = null;
             }
         }
 
