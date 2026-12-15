@@ -24,7 +24,7 @@ namespace Civis.Metropolis.Mod
     /// </summary>
     public sealed class CivisMetropolisMod : SGCodeMod
     {
-        public const string ModVersion = "0.2.5";
+        public const string ModVersion = "0.2.6";
         private const string LogPrefix = "[CivisMetropolis] ";
 
         public static CivisMetropolisMod Instance { get; private set; }
@@ -215,6 +215,7 @@ namespace Civis.Metropolis.Mod
             if (_loadedWorld != null && _loadedFromSaveFile)
             {
                 Controller.AttachExistingWorld(_loadedWorld, _liveBounds, _activePack, _loadedSandbox, _loadedSettlements);
+                SettlementBuilder.RestorePersistedBuildings(Controller);
             }
             else
             {
@@ -629,7 +630,7 @@ namespace Civis.Metropolis.Mod
 
             if (SettlementBuilder != null)
             {
-                SettlementBuilder.ClearQueue();
+                SettlementBuilder.Dispose();
                 SettlementBuilder = null;
             }
 

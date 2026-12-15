@@ -20,9 +20,21 @@ namespace Civis.Metropolis.Mod
         private const float BorderInsetMeters = 4f;
         private const float HoverMoveThresholdSq = 16f; // 4m movement threshold
 
+        private sealed class ConstructionPulse
+        {
+            public Vector3 Position;
+            public string Label;
+            public Color Color;
+            public float StartTime;
+            public float Duration;
+        }
+
         private SGModDraw _territoryDraw;
         private SGModDraw _cursorDraw;
         private SGModDraw _hoverDraw;
+        private SGModDraw _pulseDraw;
+        private readonly List<ConstructionPulse> _pulses = new List<ConstructionPulse>();
+        private float _lastPulseDrawTime;
         private bool _dirty = true;
         private bool _disposed;
 
@@ -47,9 +59,79 @@ namespace Civis.Metropolis.Mod
             _territoryDraw = new SGModDraw();
             _cursorDraw = new SGModDraw();
             _hoverDraw = new SGModDraw();
+            _pulseDraw = new SGModDraw();
             _territoryDraw.visible = true;
             _cursorDraw.visible = true;
             _hoverDraw.visible = true;
+            _pulseDraw.visible = true;
+        }
+
+        public void AddConstructionPulse(Vector3 worldPos, string label, Color color, float durationSeconds = 4.5f)
+        {
+            if (_disposed || _pulseDraw == null)
+            {
+                return;
+            }
+
+            float y = SampleGroundY(worldPos.x, worldPos.z) + 1.5f;
+            _pulses.Add(new ConstructionPulse
+            {
+                Position = new Vector3(worldPos.x, y, worldPos.z),
+                Label = string.IsNullOrWhiteSpace(label) ? "Constructing..." : label,
+                Color = color,
+                StartTime = Time.unscaledTime,
+                Duration = Mathf.Max(1.5f, durationSeconds)
+            });
+
+            // Keep active pulse list compact
+            if (_pulses.Count > 16)
+            {
+                _pulses.RemoveAt(0);
+            }
+
+            _lastPulseDrawTime = -1f;
+        }
+
+        public void UpdateConstructionPulses(float now)
+        {
+            if (_disposed || _pulseDraw == null)
+            {
+                return;
+            }
+
+            if (_pulses.Count == 0)
+            {
+                return;
+            }
+
+            if (_lastPulseDrawTime >= 0f && (now - _lastPulseDrawTime) < 0.08f)
+            {
+                return;
+            }
+
+            _lastPulseDrawTime = now;
+            _pulseDraw.Clear();
+
+            for (int i = _pulses.Count - 1; i >= 0; i--)
+            {
+                ConstructionPulse p = _pulses[i];
+                float elapsed = now - p.StartTime;
+                if (elapsed >= p.Duration)
+                {
+                    _pulses.RemoveAt(i);
+                    continue;
+                }
+
+                float t = Mathf.Clamp01(elapsed / p.Duration);
+                float alpha = 1f - t;
+                float radius = Mathf.Lerp(18f, 62f, t);
+                Color ringColor = new Color(p.Color.r, p.Color.g, p.Color.b, Mathf.Clamp01(alpha * 0.95f));
+                Color innerColor = new Color(1f, 0.92f, 0.35f, Mathf.Clamp01(alpha * 0.9f));
+
+                _pulseDraw.Circle(p.Position, radius, ringColor, 4.5f);
+                _pulseDraw.Circle(p.Position, radius * 0.55f, innerColor, 3f);
+                _pulseDraw.Label(p.Position + Vector3.up * (14f + t * 8f), p.Label, innerColor);
+            }
         }
 
         public void MarkDirty()
@@ -271,6 +353,14 @@ namespace Civis.Metropolis.Mod
                 try { _hoverDraw.Dispose(); } catch { }
                 _hoverDraw = null;
             }
+
+            if (_pulseDraw != null)
+            {
+                try { _pulseDraw.Dispose(); } catch { }
+                _pulseDraw = null;
+            }
+
+            _pulses.Clear();
         }
 
         private static float SampleGroundY(float x, float z)

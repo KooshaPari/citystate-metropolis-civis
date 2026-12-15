@@ -18,6 +18,9 @@ namespace Civis.Metropolis.Tests
             run("M15_MapModesAndDescribeTileAt_AllModesAndHoverStrings", () => TestMapModesAndDescribeTileAt(repoRoot));
             run("M15_SaveCodec_RoundTripSettlementStates_PreventsDuplicateCamps_AndM1Compat", () => TestSaveCodecM15RoundTripAndCompat(repoRoot));
             run("M15_DefectInjection_TerritoryGateAndSettlementCaps", () => TestDefectInjectionM15(repoRoot));
+            run("M15B_PolityRoadGraph_ZeroDisconnectedStubs_AllEmittedSegmentsConnected", () => TestConnectedRoadGraphZeroStubs(repoRoot));
+            run("M15B_EarlyGameFoundingRush_15Days_ActiveSpendConnectedStreetsBuildingsAndClaim", () => TestEarlyGameFoundingRush15Days(repoRoot));
+            run("M15B_DockedStripLayout_VanillaModernUI_TopCornerModToolbar_AndDefectInjection", TestDockedStripLayoutMath);
         }
 
         private static void Assert(bool condition, string message)
@@ -231,9 +234,10 @@ namespace Civis.Metropolis.Tests
             {
                 SettlementBuildOrder ord = initialOrders[i];
                 Assert(ord.Kind == SettlementOrderKind.StarterCamp, "Expected StarterCamp kind");
-                Assert(ord.RoadSegments.Count == 4, "Expected 4-arm crossroad");
+                Assert(ord.RoadSegments.Count >= 8, "Expected connected starter street grid (>= 8 segments), got " + ord.RoadSegments.Count);
                 Assert(ord.FencePolylines.Count == 4, "Expected 4 corner perimeter fences");
                 Assert(ord.PropPlacements.Count >= 4, "Expected clustered props");
+                Assert(ord.BuildingPlacements.Count >= 8, "Expected >= 8 aligned starter buildings, got " + ord.BuildingPlacements.Count);
             }
 
             // Record initial neighbor tile & site counts
@@ -418,6 +422,23 @@ namespace Civis.Metropolis.Tests
             Assert(loaded.SettlementStates.Count == ctrl.World.Polities.Count,
                 "Expected all PolitySettlementState records restored");
 
+            // Verify PolityRoadGraph and BuiltBuildings round-trip intact
+            foreach (PolitySettlementState restoredSt in loaded.SettlementStates)
+            {
+                if (restoredSt.PolityId == LivingWorldController.PlayerPolityId)
+                {
+                    continue;
+                }
+
+                PolitySettlementState origSt = ctrl.SettlementStates[restoredSt.PolityId];
+                Assert(restoredSt.RoadGraph.EdgeCount == origSt.RoadGraph.EdgeCount && restoredSt.RoadGraph.EdgeCount >= 8,
+                    "RoadGraph edges must round-trip intact for polity #" + restoredSt.PolityId);
+                Assert(restoredSt.RoadGraph.IsFullyConnected(),
+                    "Restored RoadGraph must remain fully connected for polity #" + restoredSt.PolityId);
+                Assert(restoredSt.BuiltBuildings.Count == origSt.BuiltBuildings.Count && restoredSt.BuiltBuildings.Count >= 8,
+                    "BuiltBuildings must round-trip intact for polity #" + restoredSt.PolityId);
+            }
+
             // Attach restored world -> MUST emit ZERO duplicate starter camp orders!
             var restored = new LivingWorldController();
             restored.AttachExistingWorld(loaded.World, loaded.MapBounds, pack, loaded.GodSandbox, loaded.SettlementStates);
@@ -504,6 +525,217 @@ namespace Civis.Metropolis.Tests
                 "MaxOwnedTilesPerPolity cap violated: " + neighbor.OwnedTiles.Count);
 
             ctrl.World.AssertAllInvariants();
+        }
+
+        private static void TestConnectedRoadGraphZeroStubs(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 909UL, cityId: "connected-grid");
+
+            // Track every single world endpoint emitted per polity and verify every segment connects to the graph!
+            var polityEndpoints = new Dictionary<uint, HashSet<string>>();
+            var totalSegmentsPerPolity = new Dictionary<uint, int>();
+
+            Action<List<SettlementBuildOrder>> verifyOrders = orders =>
+            {
+                for (int i = 0; i < orders.Count; i++)
+                {
+                    SettlementBuildOrder ord = orders[i];
+                    if (!polityEndpoints.TryGetValue(ord.PolityId, out HashSet<string> pts))
+                    {
+                        pts = new HashSet<string>();
+                        polityEndpoints[ord.PolityId] = pts;
+                        totalSegmentsPerPolity[ord.PolityId] = 0;
+                    }
+
+                    for (int s = 0; s < ord.RoadSegments.Count; s++)
+                    {
+                        PlannedRoadSegment seg = ord.RoadSegments[s];
+                        string k0 = QuantizeKey(seg.X0, seg.Z0);
+                        string k1 = QuantizeKey(seg.X1, seg.Z1);
+                        Assert(k0 != k1, "Zero-length road segment emitted in " + ord.OrderId);
+
+                        if (pts.Count > 0)
+                        {
+                            Assert(pts.Contains(k0) || pts.Contains(k1),
+                                "Disconnected floating road stub emitted for polity #" + ord.PolityId
+                                + " in " + ord.OrderId + ": (" + k0 + " -> " + k1 + ") shares no endpoint with existing graph!");
+                        }
+
+                        pts.Add(k0);
+                        pts.Add(k1);
+                        totalSegmentsPerPolity[ord.PolityId]++;
+                    }
+                }
+            };
+
+            verifyOrders(ctrl.DrainPendingBuildOrders());
+
+            for (int day = 0; day < 30; day++)
+            {
+                ctrl.AdvanceDay(null, out PolityDevelopmentTickSummary dev);
+                verifyOrders(dev.BuildOrders);
+            }
+
+            foreach (PolityState p in ctrl.World.Polities.Values)
+            {
+                if (p.PolityId == LivingWorldController.PlayerPolityId)
+                {
+                    continue;
+                }
+
+                PolitySettlementState st = ctrl.SettlementStates[p.PolityId];
+                Assert(st.RoadGraph != null && st.RoadGraph.EdgeCount >= 12,
+                    "Expected substantial connected road graph for polity #" + p.PolityId + ", got " + (st.RoadGraph?.EdgeCount ?? 0));
+                Assert(st.RoadGraph.IsFullyConnected(),
+                    "Polity #" + p.PolityId + " RoadGraph failed BFS single-component connectivity!");
+                Assert(st.RoadGraph.CountMultiWayJunctions(3) >= 4,
+                    "Polity #" + p.PolityId + " expected >= 4 real 3-way/4-way junctions, got " + st.RoadGraph.CountMultiWayJunctions(3));
+                Assert(totalSegmentsPerPolity.ContainsKey(p.PolityId) && totalSegmentsPerPolity[p.PolityId] == st.RoadGraph.EdgeCount,
+                    "Emitted road segment count must match RoadGraph.EdgeCount for polity #" + p.PolityId);
+            }
+
+            // Explicit defect-injection: PolityRoadGraph must reject a floating disconnected stub!
+            var isolatedGraph = new PolityRoadGraph();
+            isolatedGraph.InitializeOrigin(0f, 0f, new TileCoord(8, 8));
+            bool stubAccepted = isolatedGraph.TryAddConnectedEdge(
+                new RoadGridNode(5, 5),
+                new RoadGridNode(6, 5),
+                12,
+                out _);
+            Assert(!stubAccepted, "PolityRoadGraph must reject disconnected floating road stub edges");
+        }
+
+        private static void TestEarlyGameFoundingRush15Days(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 1111UL, cityId: "founding-rush");
+
+            var initialTiles = new Dictionary<uint, int>();
+            var initialTreasury = new Dictionary<uint, long>();
+            foreach (PolityState p in ctrl.World.Polities.Values)
+            {
+                if (p.PolityId == LivingWorldController.PlayerPolityId)
+                {
+                    continue;
+                }
+
+                Assert(p.TreasuryMinor == LivingWorldController.DefaultNeighborTreasuryMinor,
+                    "Expected opposing polity #" + p.PolityId + " starter capital $200,000, got " + p.TreasuryMinor);
+                initialTiles[p.PolityId] = p.OwnedTiles.Count;
+                initialTreasury[p.PolityId] = p.TreasuryMinor;
+            }
+
+            List<SettlementBuildOrder> starterOrders = ctrl.DrainPendingBuildOrders();
+            Assert(starterOrders.Count == pack.PolityArchetypes.Count, "Expected immediate starter town orders on Day 0");
+
+            long totalSpend = 0L;
+            long totalIncome = 0L;
+            int totalTilesClaimed = 0;
+
+            for (int day = 0; day < 15; day++)
+            {
+                ctrl.AdvanceDay(null, out PolityDevelopmentTickSummary dev);
+                totalSpend += dev.TotalSpendPostedMinor;
+                totalIncome += dev.TotalIncomePostedMinor;
+                totalTilesClaimed += dev.TilesClaimed;
+            }
+
+            Assert(totalSpend > 0L, "Expected active AI spending during first 15 days");
+            Assert(totalIncome > 0L, "Expected integer daily income during first 15 days");
+            Assert(totalTilesClaimed >= pack.PolityArchetypes.Count,
+                "Expected active frontier tile claiming across AI polities in 15 days, got " + totalTilesClaimed);
+
+            foreach (PolityState p in ctrl.World.Polities.Values)
+            {
+                if (p.PolityId == LivingWorldController.PlayerPolityId)
+                {
+                    continue;
+                }
+
+                PolitySettlementState st = ctrl.SettlementStates[p.PolityId];
+                Assert(st.RoadGraph.EdgeCount >= 14,
+                    "Polity #" + p.PolityId + " should build multiple connected street blocks in 15 days (edges=" + st.RoadGraph.EdgeCount + ")");
+                Assert(st.BuiltBuildings.Count >= 14,
+                    "Polity #" + p.PolityId + " should raise aligned building structures in 15 days (buildings=" + st.BuiltBuildings.Count + ")");
+                Assert(p.OwnedTiles.Count >= initialTiles[p.PolityId] + 1,
+                    "Polity #" + p.PolityId + " should claim at least 1 adjacent frontier tile in 15 days");
+                Assert(ctrl.World.Ledger.Balance("polity:" + p.PolityId, "cash") == p.TreasuryMinor,
+                    "Strict integer CivisLedger conservation failed for polity #" + p.PolityId);
+                Assert(st.RoadGraph.IsFullyConnected(),
+                    "Polity #" + p.PolityId + " street grid must remain 100% connected");
+            }
+
+            ctrl.World.AssertAllInvariants();
+        }
+
+        private static void TestDockedStripLayoutMath()
+        {
+            const float canvasH = 2160f;
+            const float stripH = 176f;
+
+            // 1. Vanilla layout: lower bar ~272, modToolBar at 280..392
+            DockedStripRect vanilla = DockedStripLayout.ComputeDockedStripRect(
+                canvasHeight: canvasH,
+                stripHeight: stripH,
+                lowerBarTopY: 272f,
+                modToolBarBottomY: 280f,
+                modToolBarTopY: 392f,
+                modToolBarActive: true);
+            Assert(vanilla.ModToolBarInBottomZone, "Vanilla modToolBar must be detected in bottom zone");
+            Assert(vanilla.BottomY >= 392f + 24f, "Vanilla BottomY must clear modToolBarTopY + 24f (got " + vanilla.BottomY + ")");
+            Assert(vanilla.BottomY > 0f && vanilla.TopY < canvasH, "Vanilla strip must remain strictly inside screen");
+            Assert(vanilla.ClosedY <= -stripH, "ClosedY must slide strip completely offscreen");
+
+            // 2. Modern UI taller bottom bar / modToolBar (320..448)
+            DockedStripRect modernUi = DockedStripLayout.ComputeDockedStripRect(
+                canvasHeight: canvasH,
+                stripHeight: stripH,
+                lowerBarTopY: 340f,
+                modToolBarBottomY: 320f,
+                modToolBarTopY: 448f,
+                modToolBarActive: true);
+            Assert(modernUi.ModToolBarInBottomZone, "Modern UI bottom modToolBar must be detected in bottom zone");
+            Assert(modernUi.BottomY >= 448f + 24f, "Modern UI BottomY must clear taller bar + 24f (got " + modernUi.BottomY + ")");
+            Assert(modernUi.BottomY > 0f && modernUi.TopY < canvasH, "Modern UI strip must remain strictly inside screen");
+
+            // 3. Mod Toolbar Organizer top-right relocation (bottomY=1868, topY=1980 — the exact operator bug!)
+            DockedStripRect topCornerModBar = DockedStripLayout.ComputeDockedStripRect(
+                canvasHeight: canvasH,
+                stripHeight: stripH,
+                lowerBarTopY: 272f,
+                modToolBarBottomY: 1868f,
+                modToolBarTopY: 1980f,
+                modToolBarActive: true);
+            Assert(!topCornerModBar.ModToolBarInBottomZone, "Top-corner modToolBar must NOT be treated as a bottom obstacle");
+            Assert(topCornerModBar.BottomY >= DockedStripLayout.DefaultMinFloorY,
+                "Top-corner modToolBar must fall back to safe floor >= 420f (got " + topCornerModBar.BottomY + ")");
+            Assert(topCornerModBar.BottomY > 0f && topCornerModBar.TopY < canvasH,
+                "Top-corner modToolBar layout must remain strictly inside screen");
+
+            // 4. Defect-injection tests: invalid dimensions must throw ArgumentOutOfRangeException
+            AssertThrows<ArgumentOutOfRangeException>(
+                () => DockedStripLayout.ComputeDockedStripRect(0f, 176f, 272f, 280f, 392f, true),
+                "Zero canvasHeight must throw");
+            AssertThrows<ArgumentOutOfRangeException>(
+                () => DockedStripLayout.ComputeDockedStripRect(2160f, 0f, 272f, 280f, 392f, true),
+                "Zero stripHeight must throw");
+            AssertThrows<ArgumentOutOfRangeException>(
+                () => DockedStripLayout.ComputeDockedStripRect(2160f, 2150f, 272f, 280f, 392f, true),
+                "Oversized stripHeight must throw");
+            AssertThrows<ArgumentOutOfRangeException>(
+                () => DockedStripLayout.ComputeDockedStripRect(2160f, 176f, 272f, 280f, 392f, true, 420f, -10f),
+                "Negative clearanceGap must throw");
+            AssertThrows<ArgumentOutOfRangeException>(
+                () => DockedStripLayout.ComputeDockedStripRect(float.NaN, 176f, 272f, 280f, 392f, true),
+                "NaN canvasHeight must throw");
+        }
+
+        private static string QuantizeKey(float x, float z)
+        {
+            return ((int)Math.Round(x * 10f)).ToString() + ":" + ((int)Math.Round(z * 10f)).ToString();
         }
     }
 }

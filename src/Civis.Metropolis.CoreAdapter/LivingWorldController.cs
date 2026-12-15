@@ -16,8 +16,8 @@ namespace Civis.Metropolis.CoreAdapter
     {
         public const uint PlayerPolityId = 1;
         public const uint NeutralOwnerId = 0;
-        private const long DefaultPlayerTreasuryMinor = 100000000L;
-        private const long DefaultNeighborTreasuryMinor = 50000000L;
+        public const long DefaultPlayerTreasuryMinor = 100000000L;
+        public const long DefaultNeighborTreasuryMinor = 200000L;
         private const string PlayerColorHex = "#2563EB";
         private const string RaiderColorHex = "#DC2626";
         private const string RebelColorHex = "#E53E3E";
@@ -269,6 +269,46 @@ namespace Civis.Metropolis.CoreAdapter
             }
 
             return list;
+        }
+
+        /// <summary>
+        /// Locks the host's first resolved flat-dry world anchor shift (dx, dz) into the polity's
+        /// connected RoadGraph, BuiltBuildings, and HQ WorldPosition so every subsequent road
+        /// segment shares exact world endpoints with zero drift across days and save reloads.
+        /// </summary>
+        public void ApplyPolityAnchorShift(uint polityId, float dx, float dz)
+        {
+            if (World == null || !_settlementStates.TryGetValue(polityId, out PolitySettlementState state))
+            {
+                return;
+            }
+
+            if (state.RoadGraph == null)
+            {
+                state.RoadGraph = new PolityRoadGraph();
+            }
+
+            if (state.RoadGraph.AnchorResolved)
+            {
+                return;
+            }
+
+            state.RoadGraph.ApplyAnchorOffset(dx, dz);
+
+            if ((dx != 0f || dz != 0f) && state.BuiltBuildings != null)
+            {
+                for (int i = 0; i < state.BuiltBuildings.Count; i++)
+                {
+                    state.BuiltBuildings[i] = state.BuiltBuildings[i].Shifted(dx, dz);
+                }
+            }
+
+            if ((dx != 0f || dz != 0f)
+                && World.Polities.TryGetValue(polityId, out PolityState polity)
+                && World.Sites.TryGetValue(polity.HqSiteId, out BaseSiteState hq))
+            {
+                hq.WorldPosition = new Vec3(hq.WorldPosition.X + dx, hq.WorldPosition.Y, hq.WorldPosition.Z + dz);
+            }
         }
 
         public BuildPermissionResult EvaluateBuildPermission(uint actorPolityId, float worldX, float worldZ)

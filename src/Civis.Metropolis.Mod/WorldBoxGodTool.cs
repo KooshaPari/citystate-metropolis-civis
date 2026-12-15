@@ -215,8 +215,9 @@ namespace Civis.Metropolis.Mod
                     return;
                 }
 
-                // 1. Flush dirty overlay geometry
+                // 1. Flush dirty overlay geometry & active AI construction pulse rings
                 mod.OverlayRenderer?.RenderIfDirty(mod.Controller);
+                mod.OverlayRenderer?.UpdateConstructionPulses(Time.unscaledTime);
 
                 // 2. Lightweight native cursor hover badge (world-space SGModDraw.Label, zero Notify spam)
                 bool cityApproved = DataUI._ != null && DataUI._.cityApproved;
@@ -233,8 +234,8 @@ namespace Civis.Metropolis.Mod
                     mod.OverlayRenderer?.ClearHoverBadge();
                 }
 
-                // 3. Gently materialize queued physical AI settlements (max 1 order per frame)
-                mod.SettlementBuilder?.ProcessQueueBudget(maxOrders: 1);
+                // 3. Gently materialize queued physical AI settlements (up to 2 orders per frame when busy)
+                mod.SettlementBuilder?.ProcessQueueBudget(maxOrders: 2);
             }
             catch (Exception ex)
             {

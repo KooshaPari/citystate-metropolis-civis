@@ -49,7 +49,7 @@ namespace Civis.Metropolis.CoreAdapter
     public sealed class CivisMetropolisSaveEnvelope
     {
         public int FormatVersion { get; set; } = CivisMetropolisSaveCodec.CurrentFormatVersion;
-        public string ModVersion { get; set; } = "0.2.5";
+        public string ModVersion { get; set; } = "0.2.6";
         public string CoreCommitSha { get; set; } = CoreSelfCheck.PinnedCoreCommitSha;
         public string ActivePackId { get; set; } = "modern-default";
         public float MapWorldSizeMeters { get; set; } = MapBoundsSnapshot.VanillaWorldSizeMeters;
@@ -165,12 +165,65 @@ namespace Civis.Metropolis.CoreAdapter
                             item.WriteInt32("built_prop_clusters", st.BuiltPropClusters);
                             item.WriteInt32("last_expansion_day", st.LastExpansionDay);
                             item.WriteInt32("personality", (int)st.Personality);
+                            item.WriteInt32("built_hq_blocks", st.BuiltHqBlocks);
+                            item.WriteBool("has_arterial_target", st.HasArterialTarget);
+                            item.WriteInt32("arterial_tx", st.ArterialTargetTile.X);
+                            item.WriteInt32("arterial_ty", st.ArterialTargetTile.Y);
 
                             int siteCount = st.BuiltSiteIds != null ? st.BuiltSiteIds.Count : 0;
                             item.WriteInt32("built_site_count", siteCount);
                             for (int j = 0; j < siteCount; j++)
                             {
                                 item.WriteUInt32("built_site_" + j.ToString(CultureInfo.InvariantCulture), st.BuiltSiteIds[j]);
+                            }
+
+                            PolityRoadGraph rg = st.RoadGraph;
+                            if (rg != null && (rg.EdgeCount > 0 || rg.AnchorResolved))
+                            {
+                                item.WriteBlock("road_graph", rgb =>
+                                {
+                                    rgb.WriteFloat32("ox", rg.OriginX);
+                                    rgb.WriteFloat32("oz", rg.OriginZ);
+                                    rgb.WriteInt32("otx", rg.OriginTile.X);
+                                    rgb.WriteInt32("oty", rg.OriginTile.Y);
+                                    rgb.WriteBool("resolved", rg.AnchorResolved);
+                                    rgb.WriteInt32("edge_count", rg.EdgeCount);
+                                    for (int e = 0; e < rg.EdgeCount; e++)
+                                    {
+                                        RoadGridEdge edge = rg.Edges[e];
+                                        string ek = "e_" + e.ToString(CultureInfo.InvariantCulture);
+                                        rgb.WriteBlock(ek, eb =>
+                                        {
+                                            eb.WriteInt32("ax", edge.Ax);
+                                            eb.WriteInt32("ay", edge.Ay);
+                                            eb.WriteInt32("bx", edge.Bx);
+                                            eb.WriteInt32("by", edge.By);
+                                            eb.WriteInt32("w", edge.WidthMeters);
+                                        });
+                                    }
+                                });
+                            }
+
+                            if (st.BuiltBuildings != null && st.BuiltBuildings.Count > 0)
+                            {
+                                item.WriteBlock("buildings", bb =>
+                                {
+                                    bb.WriteInt32("count", st.BuiltBuildings.Count);
+                                    for (int b = 0; b < st.BuiltBuildings.Count; b++)
+                                    {
+                                        PlannedBuildingPlacement bp = st.BuiltBuildings[b];
+                                        bb.WriteBlock("b_" + b.ToString(CultureInfo.InvariantCulture), bitem =>
+                                        {
+                                            bitem.WriteFloat32("x", bp.X);
+                                            bitem.WriteFloat32("z", bp.Z);
+                                            bitem.WriteFloat32("yaw", bp.YawDegrees);
+                                            bitem.WriteInt32("cols", bp.FootprintCols);
+                                            bitem.WriteInt32("rows", bp.FootprintRows);
+                                            bitem.WriteInt32("floors", bp.Floors);
+                                            bitem.WriteInt32("style", (int)bp.Style);
+                                        });
+                                    }
+                                });
                             }
                         });
                     }
@@ -313,6 +366,19 @@ namespace Civis.Metropolis.CoreAdapter
                                     : PolityPersonality.Expansionist
                             };
 
+                            if (item.Contains("built_hq_blocks"))
+                            {
+                                st.BuiltHqBlocks = item.GetInt32("built_hq_blocks", 0);
+                            }
+
+                            if (item.Contains("has_arterial_target"))
+                            {
+                                st.HasArterialTarget = item.GetBool("has_arterial_target", false);
+                                int atx = item.GetInt32("arterial_tx", 0);
+                                int aty = item.GetInt32("arterial_ty", 0);
+                                st.ArterialTargetTile = new TileCoord(atx, aty);
+                            }
+
                             int builtSiteCount = item.GetInt32("built_site_count", 0);
                             for (int j = 0; j < builtSiteCount; j++)
                             {
@@ -320,6 +386,55 @@ namespace Civis.Metropolis.CoreAdapter
                                 if (item.Contains(sKey))
                                 {
                                     st.MarkSiteBuilt(item.GetUInt32(sKey, 0u));
+                                }
+                            }
+
+                            if (item.Contains("road_graph") && item.TryGetBlock("road_graph", out KeyedBlockReader rgb))
+                            {
+                                float ox = rgb.GetFloat32("ox", 0f);
+                                float oz = rgb.GetFloat32("oz", 0f);
+                                int otx = rgb.GetInt32("otx", 0);
+                                int oty = rgb.GetInt32("oty", 0);
+                                st.RoadGraph.InitializeOrigin(ox, oz, new TileCoord(otx, oty));
+                                st.RoadGraph.AnchorResolved = rgb.GetBool("resolved", false);
+
+                                int edgeCount = rgb.GetInt32("edge_count", 0);
+                                for (int e = 0; e < edgeCount; e++)
+                                {
+                                    string ek = "e_" + e.ToString(CultureInfo.InvariantCulture);
+                                    if (rgb.Contains(ek) && rgb.TryGetBlock(ek, out KeyedBlockReader eb))
+                                    {
+                                        st.RoadGraph.RestoreEdge(new RoadGridEdge(
+                                            eb.GetInt32("ax", 0),
+                                            eb.GetInt32("ay", 0),
+                                            eb.GetInt32("bx", 0),
+                                            eb.GetInt32("by", 0),
+                                            eb.GetInt32("w", 12)));
+                                    }
+                                }
+                            }
+
+                            if (item.Contains("buildings") && item.TryGetBlock("buildings", out KeyedBlockReader bb))
+                            {
+                                int bCount = bb.GetInt32("count", 0);
+                                for (int b = 0; b < bCount; b++)
+                                {
+                                    string bk = "b_" + b.ToString(CultureInfo.InvariantCulture);
+                                    if (bb.Contains(bk) && bb.TryGetBlock(bk, out KeyedBlockReader bitem))
+                                    {
+                                        int rawStyle = bitem.GetInt32("style", 1);
+                                        BuildingStyleKind style = Enum.IsDefined(typeof(BuildingStyleKind), rawStyle)
+                                            ? (BuildingStyleKind)rawStyle
+                                            : BuildingStyleKind.Residential;
+                                        st.BuiltBuildings.Add(new PlannedBuildingPlacement(
+                                            bitem.GetFloat32("x", 0f),
+                                            bitem.GetFloat32("z", 0f),
+                                            bitem.GetFloat32("yaw", 0f),
+                                            bitem.GetInt32("cols", 2),
+                                            bitem.GetInt32("rows", 2),
+                                            bitem.GetInt32("floors", 2),
+                                            style));
+                                    }
                                 }
                             }
 

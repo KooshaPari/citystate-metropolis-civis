@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using Civis.Metropolis.CoreAdapter;
 using TMPro;
 using UnityEngine;
@@ -11,14 +12,15 @@ namespace Civis.Metropolis.Mod
     /// <summary>
     /// Native docked bottom-center Civis tool strip instantiated directly from SGModUIResources._.panel
     /// under SGModUIResources._.parent with its own Canvas + GraphicRaycaster (zero CreateWindow popouts).
-    /// Slides in/out smoothly via Utils.SlidePanelY when WorldBoxGodTool enables/disables,
-    /// deriving vertical clearance dynamically from SGModUIResources._.modToolBar (Modern UI safe).
+    /// Enforces bottom-center pivot (0.5, 0) and computes vertical clearance dynamically from both
+    /// SGModUIResources._.modToolBar and visible lower bars via GetWorldCorners (safe for vanilla,
+    /// Modern UI, and Mod Toolbar Organizer top-corner relocation).
     /// </summary>
     public sealed class DockedCivisToolbarUI : IDisposable
     {
         private const float StripWidth = 1860f;
-        private const float StripHeight = 168f;
-        private const float HiddenY = -240f;
+        private const float StripHeight = DockedStripLayout.DefaultStripHeight; // 176f
+        private const float DefaultClosedY = -(StripHeight + DockedStripLayout.DefaultClosedExtraMargin);
 
         private readonly CivisMetropolisMod _mod;
         private readonly List<uint> _polityOptionIds = new List<uint>();
@@ -75,15 +77,39 @@ namespace Civis.Metropolis.Mod
             }
 
             _isOpen = open;
+            EnforceBottomCenterRect(_strip);
+            DockedStripRect layout = MeasureDockedLayout(
+                out float canvasHeight,
+                out float modToolBarBottomY,
+                out float modToolBarTopY,
+                out float lowerBarTopY);
+
             if (open)
             {
                 Refresh();
-                float openY = ComputeOpenY();
-                Utils.SlidePanelY(_strip, openY, 0.2f, open: true);
+                if (_canvas != null)
+                {
+                    _canvas.enabled = true;
+                }
+
+                Utils.SlidePanelY(_strip, layout.BottomY, 0.2f, open: true);
+
+                _mod?.Log(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "[CivisMetropolis] DockedCivisToolbarUI open: openBottomY={0:F1}, panelHeight={1:F1}, topY={2:F1}, canvasHeight={3:F1}, modToolBarTopY={4:F1} (bottomY={5:F1}, bottomZone={6}), lowerBarTopY={7:F1}, closedY={8:F1}.",
+                    layout.BottomY,
+                    layout.Height,
+                    layout.TopY,
+                    canvasHeight,
+                    modToolBarTopY,
+                    modToolBarBottomY,
+                    layout.ModToolBarInBottomZone,
+                    lowerBarTopY,
+                    layout.ClosedY));
             }
             else
             {
-                Utils.SlidePanelY(_strip, HiddenY, 0.15f, open: false);
+                Utils.SlidePanelY(_strip, layout.ClosedY, 0.15f, open: false);
             }
         }
 
@@ -180,11 +206,8 @@ namespace Civis.Metropolis.Mod
 
             RectTransform root = UnityEngine.Object.Instantiate(kit.panel, kit.parent, false);
             root.name = "CivisDockedToolbar";
-            root.anchorMin = new Vector2(0.5f, 0f);
-            root.anchorMax = new Vector2(0.5f, 0f);
-            root.pivot = new Vector2(0.5f, 0f);
-            root.sizeDelta = new Vector2(StripWidth, StripHeight);
-            root.anchoredPosition = new Vector2(0f, HiddenY);
+            EnforceBottomCenterRect(root);
+            root.anchoredPosition = new Vector2(0f, DefaultClosedY);
 
             Image bg = root.GetComponent<Image>();
             if (bg != null)
@@ -254,10 +277,10 @@ namespace Civis.Metropolis.Mod
                 () => SetToolMode(CivisMapToolMode.SpawnRaiderCamp), "Spawn a hostile Raider Camp with physical outpost");
 
             // =================================================================
-            // Row 2 (y = 90): Polity Picker | Triggers | Enforcement | AI | Diplomacy Drawer
+            // Row 2 (y = 94): Polity Picker | Triggers | Enforcement | AI | Diplomacy Drawer
             // =================================================================
             float x2 = 20f;
-            float y2 = 90f;
+            float y2 = 94f;
 
             _polityDropdown = kit.CreateDropdown(root, new List<string> { "1: Player Metropolis" }, 0, x2, y2, 410f, OnPolitySelected);
             SGModUIResources.SetTooltip(_polityDropdown, "Active polity target for Paint, Spawn FOB, and God triggers");
@@ -288,6 +311,30 @@ namespace Civis.Metropolis.Mod
             _btnDiplomacyDrawer = AddToolBtn(kit, root, "Diplomacy >>", x2, y2, 240f, h, () => _mod.ToggleDiplomacyDrawer(),
                 "Slide open the Right-Edge Polities & Diplomacy drawer");
             _diplomacyDrawerLabel = _btnDiplomacyDrawer.GetComponentInChildren<TextMeshProUGUI>(true);
+
+            DockedStripRect initial = MeasureDockedLayout(
+                out float canvasH,
+                out float modBottomY,
+                out float modTopY,
+                out float lowerTopY);
+            _strip.anchoredPosition = new Vector2(0f, initial.ClosedY);
+            if (_canvas != null)
+            {
+                _canvas.enabled = false;
+            }
+
+            _mod?.Log(string.Format(
+                CultureInfo.InvariantCulture,
+                "[CivisMetropolis] DockedCivisToolbarUI setup: openBottomY={0:F1}, panelHeight={1:F1}, topY={2:F1}, canvasHeight={3:F1}, modToolBarTopY={4:F1} (bottomY={5:F1}, bottomZone={6}), lowerBarTopY={7:F1}, closedY={8:F1}.",
+                initial.BottomY,
+                initial.Height,
+                initial.TopY,
+                canvasH,
+                modTopY,
+                modBottomY,
+                initial.ModToolBarInBottomZone,
+                lowerTopY,
+                initial.ClosedY));
         }
 
         private static Button AddToolBtn(
@@ -318,15 +365,158 @@ namespace Civis.Metropolis.Mod
             }
         }
 
-        private static float ComputeOpenY()
+        private static void EnforceBottomCenterRect(RectTransform rect)
         {
-            SGModUIResources kit = SGModUIResources._;
-            if (kit != null && kit.modToolBar != null)
+            if (rect == null)
             {
-                return kit.modToolBar.anchoredPosition.y + 128f;
+                return;
             }
 
-            return 408f;
+            rect.anchorMin = new Vector2(0.5f, 0f);
+            rect.anchorMax = new Vector2(0.5f, 0f);
+            rect.pivot = new Vector2(0.5f, 0f);
+            rect.sizeDelta = new Vector2(StripWidth, StripHeight);
+            rect.localScale = Vector3.one;
+        }
+
+        private static DockedStripRect MeasureDockedLayout(
+            out float canvasHeight,
+            out float modToolBarBottomY,
+            out float modToolBarTopY,
+            out float lowerBarTopY)
+        {
+            canvasHeight = DockedStripLayout.ReferenceCanvasHeight;
+            modToolBarBottomY = 0f;
+            modToolBarTopY = 0f;
+            lowerBarTopY = 0f;
+            bool modBarActive = false;
+
+            SGModUIResources kit = SGModUIResources._;
+            RectTransform container = kit != null ? kit.parent : null;
+            if (container != null && container.rect.height > 100f)
+            {
+                canvasHeight = container.rect.height;
+            }
+
+            if (kit != null && kit.modToolBar != null && container != null)
+            {
+                if (TryMeasureInContainerBottomOrigin(kit.modToolBar, container, out float mb, out float mt))
+                {
+                    modBarActive = true;
+                    modToolBarBottomY = mb;
+                    modToolBarTopY = mt;
+                }
+            }
+
+            // Measure active native bottom toolbars from ToolManager / MainInterface in container local space
+            if (container != null)
+            {
+                ToolManager tm = ToolManager._;
+                if (tm != null)
+                {
+                    ConsiderLowerBarObstacle(tm.bottom_L != null ? tm.bottom_L.transform as RectTransform : null, container, canvasHeight, ref lowerBarTopY);
+                    ConsiderLowerBarObstacle(tm.bottom_R != null ? tm.bottom_R.transform as RectTransform : null, container, canvasHeight, ref lowerBarTopY);
+                    ConsiderLowerBarObstacle(tm.bottom_X != null ? tm.bottom_X.transform as RectTransform : null, container, canvasHeight, ref lowerBarTopY);
+                    ConsiderLowerBarObstacle(tm.bottomLeft, container, canvasHeight, ref lowerBarTopY);
+                    ConsiderLowerBarObstacle(tm.bottomRight, container, canvasHeight, ref lowerBarTopY);
+                }
+
+                MainInterface mi = MainInterface._;
+                if (mi != null && mi.uiCanvas != null)
+                {
+                    Transform uiRoot = mi.uiCanvas.transform;
+                    int childCount = uiRoot.childCount;
+                    for (int i = 0; i < childCount; i++)
+                    {
+                        RectTransform child = uiRoot.GetChild(i) as RectTransform;
+                        if (child == null || child == container)
+                        {
+                            continue;
+                        }
+
+                        string name = child.name ?? string.Empty;
+                        if (name.IndexOf("bottom", StringComparison.OrdinalIgnoreCase) >= 0
+                            || name.IndexOf("bar", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            ConsiderLowerBarObstacle(child, container, canvasHeight, ref lowerBarTopY);
+                        }
+                    }
+                }
+            }
+
+            return DockedStripLayout.ComputeDockedStripRect(
+                canvasHeight: canvasHeight,
+                stripHeight: StripHeight,
+                lowerBarTopY: lowerBarTopY,
+                modToolBarBottomY: modToolBarBottomY,
+                modToolBarTopY: modToolBarTopY,
+                modToolBarActive: modBarActive,
+                minFloorY: DockedStripLayout.DefaultMinFloorY,
+                clearanceGap: DockedStripLayout.DefaultClearanceGap);
+        }
+
+        private static void ConsiderLowerBarObstacle(
+            RectTransform candidate,
+            RectTransform container,
+            float canvasHeight,
+            ref float lowerBarTopY)
+        {
+            if (candidate == null)
+            {
+                return;
+            }
+
+            Canvas ownCanvas = candidate.GetComponent<Canvas>();
+            if (ownCanvas != null && !ownCanvas.enabled)
+            {
+                return;
+            }
+
+            if (!TryMeasureInContainerBottomOrigin(candidate, container, out float bottomY, out float topY))
+            {
+                return;
+            }
+
+            // Only count bars anchored near the bottom edge that are actually visible onscreen
+            if (topY > 8f && bottomY < canvasHeight * 0.25f && topY < canvasHeight * 0.45f)
+            {
+                if (topY > lowerBarTopY)
+                {
+                    lowerBarTopY = topY;
+                }
+            }
+        }
+
+        private static bool TryMeasureInContainerBottomOrigin(
+            RectTransform target,
+            RectTransform container,
+            out float bottomFromContainerBottom,
+            out float topFromContainerBottom)
+        {
+            bottomFromContainerBottom = 0f;
+            topFromContainerBottom = 0f;
+
+            if (target == null || container == null || !target.gameObject.activeInHierarchy)
+            {
+                return false;
+            }
+
+            Vector3[] corners = new Vector3[4];
+            target.GetWorldCorners(corners);
+
+            float containerBottom = container.rect.yMin;
+            float minY = float.MaxValue;
+            float maxY = float.MinValue;
+            for (int i = 0; i < 4; i++)
+            {
+                Vector3 local = container.InverseTransformPoint(corners[i]);
+                if (local.y < minY) minY = local.y;
+                if (local.y > maxY) maxY = local.y;
+            }
+
+            bottomFromContainerBottom = minY - containerBottom;
+            topFromContainerBottom = maxY - containerBottom;
+            return maxY > minY + 1f;
         }
 
         private void SetToolMode(CivisMapToolMode mode)
