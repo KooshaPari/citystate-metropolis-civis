@@ -47,12 +47,14 @@ namespace Civis.Metropolis.CoreAdapter
     public sealed class CivisMetropolisSaveEnvelope
     {
         public int FormatVersion { get; set; } = CivisMetropolisSaveCodec.CurrentFormatVersion;
-        public string ModVersion { get; set; } = "0.1.0";
+        public string ModVersion { get; set; } = "0.2.0";
         public string CoreCommitSha { get; set; } = CoreSelfCheck.PinnedCoreCommitSha;
         public string ActivePackId { get; set; } = "modern-default";
         public float MapWorldSizeMeters { get; set; } = MapBoundsSnapshot.VanillaWorldSizeMeters;
         public int MapGridDimension { get; set; } = 16;
         public bool MapIsExtended { get; set; }
+        public MapBoundsSnapshot MapBounds { get; set; }
+        public GodSandboxSettings GodSandbox { get; set; } = new GodSandboxSettings();
         public string SavedUtc { get; set; } = string.Empty;
         public string WorldChecksum { get; set; } = string.Empty;
         public CivisWorldState World { get; set; }
@@ -61,8 +63,9 @@ namespace Civis.Metropolis.CoreAdapter
     /// <summary>
     /// Versioned keyed persistence codec for Civis Metropolis.
     /// Wraps Wsii.Civis.Core.KeyedSerializer with a versioned outer keyed block
-    /// (__civis_metropolis_save_format_version = 1), checksum verification,
-    /// StrictTagMismatch test mode, unknown-key skip in production, and atomic temp+replace writes.
+    /// (__civis_metropolis_save_format_version = 1), GodSandboxSettings + MapBoundsSnapshot
+    /// persistence, M0-to-M1 backward compatibility via unknown/optional key handling,
+    /// checksum verification, StrictTagMismatch test mode, and atomic temp+replace writes.
     /// </summary>
     public static class CivisMetropolisSaveCodec
     {
@@ -94,6 +97,13 @@ namespace Civis.Metropolis.CoreAdapter
                 ? DateTime.UtcNow.ToString("O")
                 : envelope.SavedUtc;
 
+            GodSandboxSettings sandbox = envelope.GodSandbox ?? new GodSandboxSettings();
+            MapBoundsSnapshot bounds = envelope.MapBounds
+                ?? MapBoundsSnapshot.FromWorldSize(
+                    envelope.MapWorldSizeMeters,
+                    envelope.MapWorldSizeMeters * 0.5f,
+                    envelope.MapGridDimension);
+
             using (var stream = new MemoryKeyedStream())
             {
                 stream.Write(MagicHeader);
@@ -108,6 +118,28 @@ namespace Civis.Metropolis.CoreAdapter
                 header.WriteBool("map_is_extended", envelope.MapIsExtended);
                 header.WriteString("saved_utc", savedUtc);
                 header.WriteString("world_checksum", checksum);
+
+                header.WriteBlock("god_sandbox", gs =>
+                {
+                    gs.WriteBool("ai_autonomy_enabled", sandbox.AiAutonomyEnabled);
+                    gs.WriteInt32("aggression_level", sandbox.AggressionLevel);
+                    gs.WriteBool("god_infinite_supply", sandbox.GodInfiniteSupply);
+                    gs.WriteBool("overlay_visible", sandbox.OverlayVisible);
+                });
+
+                header.WriteBlock("map_bounds", mb =>
+                {
+                    mb.WriteFloat32("min_x", bounds.MinX);
+                    mb.WriteFloat32("max_x", bounds.MaxX);
+                    mb.WriteFloat32("min_z", bounds.MinZ);
+                    mb.WriteFloat32("max_z", bounds.MaxZ);
+                    mb.WriteFloat32("max_height_m", bounds.MaxHeightMeters);
+                    mb.WriteInt32("tile_count", bounds.TileCount);
+                    mb.WriteInt32("terrains_per_row", bounds.TerrainsPerRow);
+                    mb.WriteFloat32("tile_size_m", bounds.TileSizeMeters);
+                    mb.WriteString("source", bounds.Source ?? "Persisted");
+                });
+
                 header.FlushTo(stream);
 
                 KeyedSerializer.WriteWorld(envelope.World, stream);
@@ -167,6 +199,43 @@ namespace Civis.Metropolis.CoreAdapter
                     string savedUtc = header.GetString("saved_utc", string.Empty);
                     string storedChecksum = header.GetString("world_checksum", string.Empty);
 
+                    // M1 optional keyed blocks: backward-compatible with M0 saves that omit them.
+                    var sandbox = new GodSandboxSettings();
+                    if (header.Contains("god_sandbox") && header.TryGetBlock("god_sandbox", out KeyedBlockReader gs))
+                    {
+                        sandbox.AiAutonomyEnabled = gs.GetBool("ai_autonomy_enabled", true);
+                        sandbox.AggressionLevel = gs.GetInt32("aggression_level", GodSandboxSettings.DefaultAggressionLevel);
+                        sandbox.GodInfiniteSupply = gs.GetBool("god_infinite_supply", false);
+                        sandbox.OverlayVisible = gs.GetBool("overlay_visible", true);
+                    }
+
+                    MapBoundsSnapshot restoredBounds;
+                    if (header.Contains("map_bounds") && header.TryGetBlock("map_bounds", out KeyedBlockReader mb))
+                    {
+                        float minX = mb.GetFloat32("min_x", -worldSizeMeters * 0.5f);
+                        float maxX = mb.GetFloat32("max_x", worldSizeMeters * 0.5f);
+                        float minZ = mb.GetFloat32("min_z", -worldSizeMeters * 0.5f);
+                        float maxZ = mb.GetFloat32("max_z", worldSizeMeters * 0.5f);
+                        float maxHeight = mb.GetFloat32("max_height_m", MapBoundsSnapshot.DefaultMaxHeightMeters);
+                        int tileCount = mb.GetInt32("tile_count", gridDim * gridDim);
+                        int perRow = mb.GetInt32("terrains_per_row", gridDim);
+                        float tileSize = mb.GetFloat32("tile_size_m", MapBoundsSnapshot.DefaultTileSizeMeters);
+                        string source = mb.GetString("source", "Persisted");
+
+                        restoredBounds = new MapBoundsSnapshot(
+                            minX, maxX, minZ, maxZ, maxHeight, tileCount, perRow, tileSize, source);
+                    }
+                    else
+                    {
+                        restoredBounds = MapBoundsSnapshot.FromWorldSize(
+                            worldSizeMeters,
+                            worldSizeMeters * 0.5f,
+                            gridDim,
+                            MapBoundsSnapshot.DefaultTileSizeMeters,
+                            MapBoundsSnapshot.DefaultMaxHeightMeters,
+                            "RestoredFromHeader");
+                    }
+
                     CivisWorldState world = KeyedSerializer.ReadWorld(reader);
                     string computedChecksum = KeyedSerializer.WorldChecksum(world);
 
@@ -188,6 +257,8 @@ namespace Civis.Metropolis.CoreAdapter
                         MapWorldSizeMeters = worldSizeMeters,
                         MapGridDimension = gridDim,
                         MapIsExtended = isExtended,
+                        MapBounds = restoredBounds,
+                        GodSandbox = sandbox,
                         SavedUtc = savedUtc,
                         WorldChecksum = computedChecksum,
                         World = world
