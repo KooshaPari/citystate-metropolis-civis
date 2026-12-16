@@ -76,7 +76,8 @@ namespace Civis.Metropolis.CoreAdapter
         public const string FormatVersionKey = "__civis_metropolis_save_format_version";
         public const int CurrentFormatVersion = 1;
         public const string DefaultFileName = "civis-state.dat";
-        private const uint MagicHeader = 0x4D535643u; // "CVSM" little-endian
+        private const uint MagicHeader = 0x4D535643u; // "CVSM" little-endian
+        public const int MaxRetainedLedgerPostings = 1024;
 
         public static byte[] Serialize(CivisMetropolisSaveEnvelope envelope)
         {
@@ -96,6 +97,7 @@ namespace Civis.Metropolis.CoreAdapter
                     "Unsupported Civis Metropolis save format version for serialization: " + envelope.FormatVersion);
             }
 
+            CompactLedgerIfNeeded(envelope.World);
             string checksum = KeyedSerializer.WorldChecksum(envelope.World);
             string savedUtc = string.IsNullOrWhiteSpace(envelope.SavedUtc)
                 ? DateTime.UtcNow.ToString("O")
@@ -690,6 +692,92 @@ namespace Civis.Metropolis.CoreAdapter
             return true;
         }
 
+
+        /// <summary>
+        /// Compacts <see cref="CivisWorldState.Ledger"/> postings into deterministic per-owner
+        /// balance-preserving rollup postings when the posting count exceeds <paramref name="maxPostings"/>.
+        /// Prevents Wsii.Civis.Core's root KeyedBlockWriter from exceeding MaxFieldsPerBlock (4096)
+        /// on long-running multi-polity worlds while preserving exact per-account balances and invariants.
+        /// </summary>
+        public static bool CompactLedgerIfNeeded(CivisWorldState world, int maxPostings = MaxRetainedLedgerPostings)
+        {
+            if (world == null || world.Ledger == null || world.Ledger.Postings.Count <= maxPostings)
+            {
+                return false;
+            }
+
+            CompactLedger(world.Ledger, world.CurrentTick);
+            return true;
+        }
+
+        private static void CompactLedger(CivisLedger ledger, long tick)
+        {
+            Dictionary<string, Dictionary<string, long>> snapshot = ledger.Snapshot();
+            var owners = new List<string>(snapshot.Keys);
+            owners.Sort(StringComparer.Ordinal);
+
+            ledger.Clear();
+
+            for (int oi = 0; oi < owners.Count; oi++)
+            {
+                string ownerId = owners[oi];
+                Dictionary<string, long> accounts = snapshot[ownerId];
+                var accountNames = new List<string>(accounts.Keys);
+                accountNames.Sort(StringComparer.Ordinal);
+
+                var positives = new List<KeyValuePair<string, long>>();
+                var negatives = new List<KeyValuePair<string, long>>();
+                for (int ai = 0; ai < accountNames.Count; ai++)
+                {
+                    string acct = accountNames[ai];
+                    long bal = accounts[acct];
+                    if (bal > 0L)
+                    {
+                        positives.Add(new KeyValuePair<string, long>(acct, bal));
+                    }
+                    else if (bal < 0L)
+                    {
+                        negatives.Add(new KeyValuePair<string, long>(acct, -bal));
+                    }
+                }
+
+                int pi = 0;
+                int ni = 0;
+                long posRem = pi < positives.Count ? positives[pi].Value : 0L;
+                long negRem = ni < negatives.Count ? negatives[ni].Value : 0L;
+
+                while (pi < positives.Count && ni < negatives.Count)
+                {
+                    long transfer = posRem < negRem ? posRem : negRem;
+                    if (transfer > 0L)
+                    {
+                        ledger.Post(
+                            ownerId,
+                            positives[pi].Key,
+                            negatives[ni].Key,
+                            transfer,
+                            "ledger_compact_rollup",
+                            tick);
+                    }
+
+                    posRem -= transfer;
+                    negRem -= transfer;
+
+                    if (posRem == 0L)
+                    {
+                        pi++;
+                        posRem = pi < positives.Count ? positives[pi].Value : 0L;
+                    }
+
+                    if (negRem == 0L)
+                    {
+                        ni++;
+                        negRem = ni < negatives.Count ? negatives[ni].Value : 0L;
+                    }
+                }
+            }
+        }
+
         private sealed class ByteArrayKeyedReader : IKeyedReader, IDisposable
         {
             private readonly MemoryStream _stream;

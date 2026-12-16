@@ -17,7 +17,7 @@ namespace Civis.Metropolis.Mod
     /// Slides smoothly via Utils.SlidePanelX matching native DataUI._.dataPanelRect and registers
     /// cleanly in SGModAPI.EscapeHandlers.
     /// </summary>
-    public sealed class DockedDiplomacyDrawerUI : IDisposable
+    public sealed class DockedDiplomacyDrawerUI : ICivisDrawerSurface
     {
         private const float DrawerWidth = 740f;
         private const float DrawerHeight = 1180f;

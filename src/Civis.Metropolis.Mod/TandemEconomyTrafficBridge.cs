@@ -47,7 +47,11 @@ namespace Civis.Metropolis.Mod
         private bool _roadGraphDirty;
         private bool _disposed;
 
+        public GameCapabilityCatalog Catalog { get; private set; }
         public MaterialEconomyEngine Engine { get; private set; }
+        public CommutingAndLaborService Labor => Engine?.Labor;
+        public RoadConvoyCoordinator Convoys => Engine?.Convoys;
+        public CausalShortageTracer ShortageTracer => Engine?.ShortageTracer;
         public DailyEconomyReport LastDailyReport { get; private set; }
         public int LastObservedAvgCongestionBp { get; private set; }
         public int ActiveRouteEdgeCount => _registeredRouteEdges.Count;
@@ -60,7 +64,7 @@ namespace Civis.Metropolis.Mod
         public void InitializeForCity(
             LivingWorldController controller,
             GameCapabilityCatalog catalog,
-            TandemFacilityBridge facilityBridge,
+            ITandemFacilityHost facilityBridge,
             TandemPersistenceState persisted)
         {
             if (controller == null || !controller.IsInitialized || catalog == null)
@@ -69,6 +73,7 @@ namespace Civis.Metropolis.Mod
             }
 
             _controller = controller;
+            Catalog = catalog;
             _roadGraphDirty = false;
             ResetLotSweepAccumulators();
             Array.Clear(_roadCongestionBp, 0, _roadCongestionBp.Length);
@@ -466,6 +471,7 @@ namespace Civis.Metropolis.Mod
                     bidirectional: true);
                 _registeredRouteEdges.Add(edgeId);
                 fac.AccessRoadEdgeId = edgeId;
+                _roadGraphDirty = true;
             }
         }
 
@@ -526,6 +532,7 @@ namespace Civis.Metropolis.Mod
             }
 
             _disposed = true;
+            Catalog = null;
             Engine = null;
             LastDailyReport = null;
             _controller = null;
@@ -535,7 +542,7 @@ namespace Civis.Metropolis.Mod
             _registeredRouteEdges.Clear();
         }
 
-        private void BootstrapStarterFacilities(LivingWorldController controller, TandemFacilityBridge facilityBridge)
+        private void BootstrapStarterFacilities(LivingWorldController controller, ITandemFacilityHost facilityBridge)
         {
             foreach (PolityState polity in controller.World.Polities.Values)
             {
@@ -639,9 +646,14 @@ namespace Civis.Metropolis.Mod
             int dispatched = 0;
             foreach (FacilityInstance fac in Engine.Facilities.Values)
             {
-                if (dispatched >= 4 || !fac.IsOperational)
+                if (dispatched >= 4)
                 {
                     break;
+                }
+
+                if (!fac.IsOperational)
+                {
+                    continue;
                 }
 
                 uint hub = fac.PrimarySupplyDepotSiteId != 0u

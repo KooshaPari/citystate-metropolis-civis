@@ -46,10 +46,10 @@ namespace Civis.Metropolis.Mod
         public LivingWorldController Controller { get; private set; }
         public TerritoryOverlayRenderer OverlayRenderer { get; private set; }
         public WorldBoxGodTool GodTool { get; private set; }
-        public DockedCivisToolbarUI DockedToolbar { get; private set; }
-        public DockedDiplomacyDrawerUI DiplomacyDrawer { get; private set; }
+        public ICivisToolbarSurface DockedToolbar { get; private set; }
+        public ICivisDrawerSurface DiplomacyDrawer { get; private set; }
         public AiSettlementBuilder SettlementBuilder { get; private set; }
-        public TandemFacilityBridge FacilityBridge { get; private set; }
+        public ITandemFacilityHost FacilityBridge { get; private set; }
         public TandemEconomyTrafficBridge EconomyBridge { get; private set; }
         public TandemWarfareBridge WarfareBridge { get; private set; }
 
@@ -504,6 +504,33 @@ namespace Civis.Metropolis.Mod
         public void ToggleDiplomacyDrawer()
         {
             DiplomacyDrawer?.Toggle();
+        }
+
+        public void SetToolbarSurface(ICivisToolbarSurface toolbar)
+        {
+            if (DockedToolbar != null && !ReferenceEquals(DockedToolbar, toolbar))
+            {
+                DockedToolbar.Dispose();
+            }
+            DockedToolbar = toolbar;
+        }
+
+        public void SetDrawerSurface(ICivisDrawerSurface drawer)
+        {
+            if (DiplomacyDrawer != null && !ReferenceEquals(DiplomacyDrawer, drawer))
+            {
+                DiplomacyDrawer.Dispose();
+            }
+            DiplomacyDrawer = drawer;
+        }
+
+        public void SetFacilityHost(ITandemFacilityHost host)
+        {
+            if (FacilityBridge != null && !ReferenceEquals(FacilityBridge, host))
+            {
+                FacilityBridge.Dispose();
+            }
+            FacilityBridge = host;
         }
 
         public void SetMapMode(CivisMapMode mode)

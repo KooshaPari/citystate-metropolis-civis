@@ -24,6 +24,8 @@ namespace Civis.Metropolis.Tests
             run("M15B_EarlyGameFoundingRush_15Days_ActiveSpendConnectedStreetsBuildingsAndClaim", () => TestEarlyGameFoundingRush15Days(repoRoot));
             run("M15B_DockedStripLayout_VanillaModernUI_TopCornerModToolbar_AndDefectInjection", TestDockedStripLayoutMath);
             run("M2M3_TandemSaveRoundTrip_AndInfrastructureCatalogLoad", () => TestTandemSaveRoundTripAndCatalog(repoRoot));
+
+            run("M2M3_SaveCodec_CompactsLargeLedger_PreventsMaxFieldsPerBlockOverflow", () => TestSaveCodecLargeLedgerCompaction(repoRoot));
         }
 
         private static void Assert(bool condition, string message)
@@ -810,6 +812,140 @@ namespace Civis.Metropolis.Tests
             Assert(restored.TandemState.PolityWcon[LivingWorldController.PlayerPolityId] == (int)WeaponsControlOrder.WeaponsTight,
                 "Polity WCON mismatch after round-trip");
         }
+
+
+
+        private static void TestSaveCodecLargeLedgerCompaction(string repoRoot)
+
+        {
+
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 20261216UL, cityId: "large-ledger-compact");
+
+
+
+            // Simulate a long-running multi-polity world that accumulates > 6000 ledger postings
+
+            // (well above Wsii.Civis.Core's CivisConstants.MaxFieldsPerBlock = 4096).
+
+            var expectedBalances = new Dictionary<string, Dictionary<string, long>>(StringComparer.Ordinal);
+
+            foreach (PolityState polity in ctrl.World.Polities.Values)
+
+            {
+
+                string owner = "polity:" + polity.PolityId;
+
+                for (int day = 1; day <= 400; day++)
+
+                {
+
+                    ctrl.World.Ledger.Post(owner, "cash", "revenue", 2500L, "daily_tax_" + day, day);
+
+                    ctrl.World.Ledger.Post(owner, "expense", "cash", 1000L, "daily_upkeep_" + day, day);
+
+                    ctrl.World.Ledger.Post(owner, "inventory", "cash", 500L, "daily_stock_" + day, day);
+
+                }
+
+
+
+                polity.TreasuryMinor = ctrl.World.Ledger.Balance(owner, "cash");
+
+            }
+
+
+
+            Assert(ctrl.World.Ledger.Postings.Count > 4500,
+
+                "Expected > 4500 ledger postings before save compaction, got " + ctrl.World.Ledger.Postings.Count);
+
+
+
+            Dictionary<string, Dictionary<string, long>> beforeSnap = ctrl.World.Ledger.Snapshot();
+
+            foreach (var kv in beforeSnap)
+
+            {
+
+                expectedBalances[kv.Key] = new Dictionary<string, long>(kv.Value, StringComparer.Ordinal);
+
+            }
+
+
+
+            var envelope = new CivisMetropolisSaveEnvelope
+
+            {
+
+                FormatVersion = CivisMetropolisSaveCodec.CurrentFormatVersion,
+
+                ModVersion = "0.3.0",
+
+                CoreCommitSha = CoreSelfCheck.PinnedCoreCommitSha,
+
+                ActivePackId = pack.PackId,
+
+                MapWorldSizeMeters = ctrl.Bounds.WorldSizeMeters,
+
+                MapGridDimension = ctrl.Grid.GridDimension,
+
+                MapIsExtended = ctrl.Bounds.IsExtendedMap,
+
+                MapBounds = ctrl.Bounds,
+
+                GodSandbox = ctrl.SandboxSettings.Clone(),
+
+                SettlementStates = ctrl.SnapshotSettlementStates(),
+
+                World = ctrl.World
+
+            };
+
+
+
+            byte[] bytes = CivisMetropolisSaveCodec.Serialize(envelope);
+
+            Assert(ctrl.World.Ledger.Postings.Count <= CivisMetropolisSaveCodec.MaxRetainedLedgerPostings,
+
+                "Ledger postings must be compacted below MaxRetainedLedgerPostings, got " + ctrl.World.Ledger.Postings.Count);
+
+
+
+            CivisMetropolisSaveEnvelope restored = CivisMetropolisSaveCodec.Deserialize(bytes, CivisSaveLoadOptions.StrictTest());
+
+            restored.World.Ledger.AssertInvariants();
+
+            List<string> problems = restored.World.Ledger.CheckBalanced();
+
+            Assert(problems.Count == 0, "Restored compacted ledger must be balanced: " + string.Join("; ", problems));
+
+
+
+            foreach (var ownerKv in expectedBalances)
+
+            {
+
+                foreach (var acctKv in ownerKv.Value)
+
+                {
+
+                    long restoredBal = restored.World.Ledger.Balance(ownerKv.Key, acctKv.Key);
+
+                    Assert(restoredBal == acctKv.Value,
+
+                        "Account balance mismatch after compaction+reload for " + ownerKv.Key + "/" + acctKv.Key
+
+                        + ": expected=" + acctKv.Value + ", got=" + restoredBal);
+
+                }
+
+            }
+
+        }
+
+
 
         private static string QuantizeKey(float x, float z)
         {

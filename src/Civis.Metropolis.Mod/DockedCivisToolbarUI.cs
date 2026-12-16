@@ -17,7 +17,7 @@ namespace Civis.Metropolis.Mod
     /// SGModUIResources._.modToolBar and visible lower bars via GetWorldCorners (safe for vanilla,
     /// Modern UI, and Mod Toolbar Organizer top-corner relocation).
     /// </summary>
-    public sealed class DockedCivisToolbarUI : IDisposable
+    public sealed class DockedCivisToolbarUI : ICivisToolbarSurface
     {
         private const float StripWidth = 1860f;
         private const float StripHeight = 252f; // 3 compact rows; DockedStripLayout computes clearance dynamically!

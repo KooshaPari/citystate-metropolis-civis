@@ -19,7 +19,7 @@ namespace Civis.Metropolis.Mod
     /// - Cleanly unregisters all VPIGPropManager entries and destroys all custom Materials/Meshes/GameObjects
     ///   in Dispose() (called from OnSceneUnloading).
     /// </summary>
-    public sealed class TandemFacilityBridge : IDisposable
+    public sealed class TandemFacilityBridge : ITandemFacilityHost
     {
         private const float BuildingCellSizeMeters = 6f;
 

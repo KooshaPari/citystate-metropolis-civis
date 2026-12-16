@@ -47,7 +47,7 @@ namespace Civis.Metropolis.Mod
 
         private LivingWorldController _controller;
         private TandemEconomyTrafficBridge _econBridge;
-        private TandemFacilityBridge _facilityBridge;
+        private ITandemFacilityHost _facilityBridge;
 
         // Owned GPU resources (explicitly destroyed in Dispose / OnSceneUnloading)
         private Mesh _unitHullMesh;
@@ -81,10 +81,16 @@ namespace Civis.Metropolis.Mod
 
         public TandemAiCommander AiCommander { get; private set; }
         public CombinedArmsBattlefield Battlefield { get; private set; }
+        public IAiFacilitySitePlanner SitePlanner { get; private set; }
         public TandemWorldTickReport LastAiTickReport { get; private set; }
         public CombinedArmsTickSummary LastCombatSummary { get; private set; }
         public bool WaterGridBaked => _waterBakeComplete;
         public int ActiveSmokeCount => _activeSmokeKeys.Count;
+
+        public void SetSitePlanner(IAiFacilitySitePlanner planner)
+        {
+            SitePlanner = planner;
+        }
 
         public TandemWarfareBridge(CivisMetropolisMod mod)
         {
@@ -94,7 +100,7 @@ namespace Civis.Metropolis.Mod
         public void InitializeForCity(
             LivingWorldController controller,
             TandemEconomyTrafficBridge econBridge,
-            TandemFacilityBridge facilityBridge,
+            ITandemFacilityHost facilityBridge,
             TandemPersistenceState persisted)
         {
             if (controller == null || !controller.IsInitialized)
@@ -577,10 +583,8 @@ namespace Civis.Metropolis.Mod
                         break;
 
                     case AiActionKind.UpgradeTechTier:
-                        if (order.TargetTechTier > GetPolityTechTier(polityId)
-                            && order.TargetTechTier <= TandemAiCommander.MaxTechTier)
+                        if (TryExecuteAiTechUpgrade(polityId, order))
                         {
-                            _polityTechTiers[polityId] = order.TargetTechTier;
                             executed++;
                         }
                         break;
@@ -617,6 +621,55 @@ namespace Civis.Metropolis.Mod
             }
         }
 
+        private bool TryExecuteAiTechUpgrade(uint polityId, AiActionOrder order)
+        {
+            if (order.TargetTechTier <= GetPolityTechTier(polityId)
+                || order.TargetTechTier > TandemAiCommander.MaxTechTier
+                || !_controller.World.Polities.TryGetValue(polityId, out PolityState polity)
+                || polity.HqSiteId == 0u)
+            {
+                return false;
+            }
+
+            string ownerKey = "polity:" + polityId.ToString(CultureInfo.InvariantCulture);
+            string siteKey = "site:" + polity.HqSiteId.ToString(CultureInfo.InvariantCulture);
+            long cashCost = Math.Max(0L, order.TreasuryCostMinor);
+            int steelCost = (int)Math.Max(0L, order.SteelPartsCost);
+
+            long ledgerCash = _controller.World.Ledger.Balance(ownerKey, "cash");
+            long steelAvailable = _controller.World.Inventory.Available("construction_materials", ownerKey, siteKey);
+            if (ledgerCash < cashCost || steelAvailable < steelCost)
+            {
+                return false;
+            }
+
+            if (steelCost > 0)
+            {
+                CivisConsumeResult consumed = _controller.World.Inventory.Consume(
+                    "construction_materials", steelCost, ownerKey, siteKey);
+                if (consumed.CostMinor > 0L)
+                {
+                    _controller.World.Ledger.Post(
+                        ownerKey, "expense", "inventory", consumed.CostMinor,
+                        "tech_upgrade_materials:T" + order.TargetTechTier.ToString(CultureInfo.InvariantCulture),
+                        _controller.World.CurrentTick);
+                }
+            }
+
+            if (cashCost > 0L)
+            {
+                _controller.World.Ledger.Post(
+                    ownerKey, "expense", "cash", cashCost,
+                    "tech_upgrade_cash:T" + order.TargetTechTier.ToString(CultureInfo.InvariantCulture),
+                    _controller.World.CurrentTick);
+                polity.TreasuryMinor = _controller.World.Ledger.Balance(ownerKey, "cash");
+            }
+
+            _controller.World.AssertAllInvariants();
+            _polityTechTiers[polityId] = order.TargetTechTier;
+            return true;
+        }
+
         private bool TryExecuteAiBuildStructure(uint polityId, AiActionOrder order)
         {
             if (_facilityBridge == null || _econBridge == null || _econBridge.Engine == null)
@@ -624,11 +677,34 @@ namespace Civis.Metropolis.Mod
                 return false;
             }
 
+            if (!_controller.World.Polities.TryGetValue(polityId, out PolityState polity))
+            {
+                return false;
+            }
+
             string structureId = order.StructureRole.Value.ToString();
             TileCoord tile = order.HasTargetTile ? order.TargetTile : ResolvePolityHqTile(polityId);
-            bool isCoastal = _facilityBridge.IsTileCoastal(_controller.Grid, tile);
+            Vector3 worldHint = Vector3.zero;
+            bool hasWorldHint = false;
+            if (SitePlanner != null
+                && SitePlanner.TrySelectFacilitySite(_controller, polityId, order, out TileCoord plannedTile, out Vector3 plannedHint))
+            {
+                tile = plannedTile;
+                worldHint = plannedHint;
+                hasWorldHint = true;
+            }
 
-            if (!_facilityBridge.MergedCatalog.IsBuildable(structureId, isCoastal, out _))
+            bool isCoastal = _facilityBridge.IsTileCoastal(_controller.Grid, tile);
+            if (!_facilityBridge.MergedCatalog.IsBuildable(structureId, isCoastal, out _)
+                || !_facilityBridge.MergedCatalog.TryGet(structureId, out InfrastructureDefinition def))
+            {
+                return false;
+            }
+
+            string ownerKey = "polity:" + polityId.ToString(CultureInfo.InvariantCulture);
+            long buildCost = Math.Max(0L, def.BuildCostMinor);
+            long ledgerCash = _controller.World.Ledger.Balance(ownerKey, "cash");
+            if (ledgerCash < buildCost)
             {
                 return false;
             }
@@ -654,11 +730,25 @@ namespace Civis.Metropolis.Mod
                     primarySupplyDepotSiteId: hub,
                     alreadyConstructed: false);
 
+                if (hasWorldHint && _controller.World.Sites.TryGetValue(siteId, out BaseSiteState siteState))
+                {
+                    siteState.WorldPosition = new Vec3(worldHint.x, worldHint.y, worldHint.z);
+                }
+
+                if (buildCost > 0L)
+                {
+                    _controller.World.Ledger.Post(
+                        ownerKey, "expense", "cash", buildCost,
+                        "facility_build:" + structureId,
+                        _controller.World.CurrentTick);
+                    polity.TreasuryMinor = _controller.World.Ledger.Balance(ownerKey, "cash");
+                }
+
+                _controller.World.AssertAllInvariants();
                 _econBridge.ConnectFacilityToRoadGraph(fac);
 
                 Color col = new Color(0.82f, 0.32f, 0.25f, 1f);
-                if (_controller.World.Polities.TryGetValue(polityId, out PolityState p)
-                    && ColorUtility.TryParseHtmlString(p.ColorHex, out Color parsed))
+                if (ColorUtility.TryParseHtmlString(polity.ColorHex, out Color parsed))
                 {
                     col = parsed;
                 }
