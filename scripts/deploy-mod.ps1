@@ -65,16 +65,19 @@ $coreDllCandidates = @(
     $WsiiCoreDll,
     (Join-Path $adapterOutDir "Wsii.Civis.Core.dll"),
     (Join-Path $repoRoot "..\wsii-netstandard21-wt\src\Wsii.Civis.Core\bin\$Configuration\netstandard2.1\Wsii.Civis.Core.dll"),
-    "C:\Users\koosh\CodeProjects\wsii-netstandard21-wt\src\Wsii.Civis.Core\bin\$Configuration\netstandard2.1\Wsii.Civis.Core.dll"
+    "C:\Users\koosh\CodeProjects\wsii-netstandard21-wt\src\Wsii.Civis.Core\bin\$Configuration\netstandard2.1\Wsii.Civis.Core.dll",
+    (Join-Path $previousBackup "lib\Wsii.Civis.Core.dll"),
+    (Join-Path $ModInstallRoot "lib\Wsii.Civis.Core.dll")
 )
 $coreDll = $coreDllCandidates | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and (Test-Path $_) } | Select-Object -First 1
 
 $modJson = Join-Path $repoRoot "src\Civis.Metropolis.Mod\mod.json"
 $previewPng = Join-Path $repoRoot "src\Civis.Metropolis.Mod\preview.png"
 $packJson = Join-Path $repoRoot "data\packs\modern-default\pack.json"
+$infraJson = Join-Path $repoRoot "data\packs\modern-default\infrastructure.json"
 $locEnJson = Join-Path $repoRoot "src\Civis.Metropolis.Mod\Loc\English.json"
 
-foreach ($required in @($modDll, $adapterDll, $coreDll, $modJson, $previewPng, $packJson, $locEnJson)) {
+foreach ($required in @($modDll, $adapterDll, $coreDll, $modJson, $previewPng, $packJson, $infraJson, $locEnJson)) {
     if ([string]::IsNullOrWhiteSpace($required) -or -not (Test-Path $required)) {
         throw "Required deployment artifact missing: '$required'"
     }
@@ -93,6 +96,7 @@ try {
     Copy-Item $coreDll (Join-Path $stageDir "lib\Wsii.Civis.Core.dll") -Force
     Copy-Item $adapterDll (Join-Path $stageDir "lib\Civis.Metropolis.CoreAdapter.dll") -Force
     Copy-Item $packJson (Join-Path $stageDir "data\packs\modern-default\pack.json") -Force
+    Copy-Item $infraJson (Join-Path $stageDir "data\packs\modern-default\infrastructure.json") -Force
     Copy-Item $locEnJson (Join-Path $stageDir "Loc\English.json") -Force
 
     # Guard: ensure zero forbidden game/Unity DLLs were staged

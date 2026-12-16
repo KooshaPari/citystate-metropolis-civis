@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using Civis.Metropolis.CoreAdapter;
+using Civis.Metropolis.CoreAdapter.Warfare;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -19,8 +20,32 @@ namespace Civis.Metropolis.Mod
     public sealed class DockedCivisToolbarUI : IDisposable
     {
         private const float StripWidth = 1860f;
-        private const float StripHeight = DockedStripLayout.DefaultStripHeight; // 176f
+        private const float StripHeight = 252f; // 3 compact rows; DockedStripLayout computes clearance dynamically!
         private const float DefaultClosedY = -(StripHeight + DockedStripLayout.DefaultClosedExtraMargin);
+
+        private static readonly string[] BuildableFacilityIds =
+        {
+            "SupplyDepot",
+            "Barracks",
+            "MotorPool",
+            "RadarStation",
+            "SamBattery",
+            "ArtilleryFirebase",
+            "Airfield",
+            "NavalPier",
+            "FrontierFob"
+        };
+
+        private static readonly CombinedArmsUnitRole[] ProducibleUnitRoles =
+        {
+            CombinedArmsUnitRole.IFV,
+            CombinedArmsUnitRole.MBT,
+            CombinedArmsUnitRole.Artillery,
+            CombinedArmsUnitRole.ReconUav,
+            CombinedArmsUnitRole.StrikeUav,
+            CombinedArmsUnitRole.SamUnit,
+            CombinedArmsUnitRole.PatrolBoat
+        };
 
         private readonly CivisMetropolisMod _mod;
         private readonly List<uint> _polityOptionIds = new List<uint>();
@@ -51,6 +76,15 @@ namespace Civis.Metropolis.Mod
         private TextMeshProUGUI _aiAutonomyLabel;
         private Button _btnDiplomacyDrawer;
         private TextMeshProUGUI _diplomacyDrawerLabel;
+
+        // Row 3 controls (M2+M3 Military, Facilities & WCON)
+        private TMP_Dropdown _facilityDropdown;
+        private Button _btnBuildFacility;
+        private Button _btnWcon;
+        private TextMeshProUGUI _wconLabel;
+        private TMP_Dropdown _unitDropdown;
+        private int _selectedFacilityIdx;
+        private int _selectedUnitIdx;
 
         public bool IsOpen => _isOpen;
 
@@ -146,6 +180,14 @@ namespace Civis.Metropolis.Mod
                 SetSelected(kit, _btnSpawnHq, toolMode == CivisMapToolMode.SpawnPolityHQ);
                 SetSelected(kit, _btnSpawnFob, toolMode == CivisMapToolMode.SpawnFOB);
                 SetSelected(kit, _btnSpawnRaider, toolMode == CivisMapToolMode.SpawnRaiderCamp);
+                SetSelected(kit, _btnBuildFacility, toolMode == CivisMapToolMode.BuildFacility);
+
+                if (_wconLabel != null && _mod.WarfareBridge != null)
+                {
+                    WeaponsControlOrder wcon = _mod.WarfareBridge.GetPlayerWcon();
+                    _wconLabel.text = "WCON: " + FormatWconLabel(wcon);
+                    SetSelected(kit, _btnWcon, wcon == WeaponsControlOrder.WeaponsFree);
+                }
 
                 RebuildPolityDropdown(ctrl);
 
@@ -311,6 +353,38 @@ namespace Civis.Metropolis.Mod
             _btnDiplomacyDrawer = AddToolBtn(kit, root, "Diplomacy >>", x2, y2, 240f, h, () => _mod.ToggleDiplomacyDrawer(),
                 "Slide open the Right-Edge Polities & Diplomacy drawer");
             _diplomacyDrawerLabel = _btnDiplomacyDrawer.GetComponentInChildren<TextMeshProUGUI>(true);
+
+            // =================================================================
+            // Row 3 (y = 172): Functional Facilities | WCON | Unit Production
+            // =================================================================
+            float x3 = 20f;
+            float y3 = 172f;
+
+            var facLabels = new List<string>(BuildableFacilityIds);
+            _facilityDropdown = kit.CreateDropdown(root, facLabels, _selectedFacilityIdx, x3, y3, 340f, OnFacilitySelected);
+            SGModUIResources.SetTooltip(_facilityDropdown, "Select functional military/logistics facility to place on owned tiles");
+            x3 += 340f + gap;
+
+            _btnBuildFacility = AddToolBtn(kit, root, "Build Facility", x3, y3, 250f, h, OnBuildFacilityClicked,
+                "Click an owned tile to construct the selected facility (spends real city funds)");
+            x3 += 250f + 28f;
+
+            _btnWcon = AddToolBtn(kit, root, "WCON: Free", x3, y3, 250f, h, () => _mod.CyclePlayerWcon(),
+                "Cycle Weapons Control Order: Free / Tight / Hold");
+            _wconLabel = _btnWcon.GetComponentInChildren<TextMeshProUGUI>(true);
+            x3 += 250f + 28f;
+
+            var unitLabels = new List<string>(ProducibleUnitRoles.Length);
+            for (int i = 0; i < ProducibleUnitRoles.Length; i++)
+            {
+                unitLabels.Add(ProducibleUnitRoles[i].ToString());
+            }
+            _unitDropdown = kit.CreateDropdown(root, unitLabels, _selectedUnitIdx, x3, y3, 280f, OnUnitSelected);
+            SGModUIResources.SetTooltip(_unitDropdown, "Select combined-arms unit role to produce from built player facilities");
+            x3 += 280f + gap;
+
+            AddToolBtn(kit, root, "Produce Unit", x3, y3, 250f, h, OnProduceUnitClicked,
+                "Produce selected unit using real funds + FIFO SteelParts/Fuel/Munitions");
 
             DockedStripRect initial = MeasureDockedLayout(
                 out float canvasH,
@@ -700,6 +774,58 @@ namespace Civis.Metropolis.Mod
             _mod.Controller.ApplySandboxSettings(updated);
             Refresh();
             SGModAPI.Notify("Civis AI Autonomy: " + (updated.AiAutonomyEnabled ? "ON" : "OFF"), 2.5f);
+        }
+
+        private void OnFacilitySelected(int index)
+        {
+            if (_suppressCallbacks || index < 0 || index >= BuildableFacilityIds.Length)
+            {
+                return;
+            }
+
+            _selectedFacilityIdx = index;
+            if (_mod.GodTool != null)
+            {
+                _mod.GodTool.SelectedFacilityId = BuildableFacilityIds[index];
+            }
+        }
+
+        private void OnBuildFacilityClicked()
+        {
+            if (_mod.GodTool != null)
+            {
+                _mod.GodTool.SelectedFacilityId = BuildableFacilityIds[_selectedFacilityIdx];
+            }
+
+            SetToolMode(CivisMapToolMode.BuildFacility);
+        }
+
+        private void OnUnitSelected(int index)
+        {
+            if (_suppressCallbacks || index < 0 || index >= ProducibleUnitRoles.Length)
+            {
+                return;
+            }
+
+            _selectedUnitIdx = index;
+        }
+
+        private void OnProduceUnitClicked()
+        {
+            if (_selectedUnitIdx >= 0 && _selectedUnitIdx < ProducibleUnitRoles.Length)
+            {
+                _mod.TryPlayerProduceUnit(ProducibleUnitRoles[_selectedUnitIdx]);
+            }
+        }
+
+        private static string FormatWconLabel(WeaponsControlOrder order)
+        {
+            switch (order)
+            {
+                case WeaponsControlOrder.WeaponsTight: return "Tight";
+                case WeaponsControlOrder.WeaponsHold: return "Hold";
+                default: return "Free";
+            }
         }
 
         private static string FormatEnforcementLabel(TerritoryEnforcementMode mode)

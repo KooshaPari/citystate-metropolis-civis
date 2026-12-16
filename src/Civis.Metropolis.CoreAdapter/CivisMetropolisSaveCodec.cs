@@ -49,7 +49,7 @@ namespace Civis.Metropolis.CoreAdapter
     public sealed class CivisMetropolisSaveEnvelope
     {
         public int FormatVersion { get; set; } = CivisMetropolisSaveCodec.CurrentFormatVersion;
-        public string ModVersion { get; set; } = "0.2.6";
+        public string ModVersion { get; set; } = "0.3.0";
         public string CoreCommitSha { get; set; } = CoreSelfCheck.PinnedCoreCommitSha;
         public string ActivePackId { get; set; } = "modern-default";
         public float MapWorldSizeMeters { get; set; } = MapBoundsSnapshot.VanillaWorldSizeMeters;
@@ -58,6 +58,7 @@ namespace Civis.Metropolis.CoreAdapter
         public MapBoundsSnapshot MapBounds { get; set; }
         public GodSandboxSettings GodSandbox { get; set; } = new GodSandboxSettings();
         public List<PolitySettlementState> SettlementStates { get; set; } = new List<PolitySettlementState>();
+        public TandemPersistenceState TandemState { get; set; } = new TandemPersistenceState();
         public string SavedUtc { get; set; } = string.Empty;
         public string WorldChecksum { get; set; } = string.Empty;
         public CivisWorldState World { get; set; }
@@ -228,6 +229,62 @@ namespace Civis.Metropolis.CoreAdapter
                         });
                     }
                 });
+
+                TandemPersistenceState tandem = envelope.TandemState;
+                if (tandem != null
+                    && ((tandem.Facilities != null && tandem.Facilities.Count > 0)
+                        || (tandem.PolityTechTiers != null && tandem.PolityTechTiers.Count > 0)
+                        || (tandem.PolityWcon != null && tandem.PolityWcon.Count > 0)))
+                {
+                    header.WriteBlock("tandem_state", ts =>
+                    {
+                        int fCount = tandem.Facilities != null ? tandem.Facilities.Count : 0;
+                        ts.WriteInt32("facility_count", fCount);
+                        for (int i = 0; i < fCount; i++)
+                        {
+                            TandemFacilityRecord f = tandem.Facilities[i];
+                            if (f == null) continue;
+                            ts.WriteBlock("f_" + i.ToString(CultureInfo.InvariantCulture), fb =>
+                            {
+                                fb.WriteUInt32("site_id", f.SiteId);
+                                fb.WriteUInt32("polity_id", f.PolityId);
+                                fb.WriteString("structure_id", f.StructureId ?? string.Empty);
+                                fb.WriteString("display_name", f.DisplayName ?? string.Empty);
+                                fb.WriteInt32("tx", f.TileX);
+                                fb.WriteInt32("ty", f.TileY);
+                                fb.WriteBool("is_coastal", f.IsCoastal);
+                                fb.WriteInt32("build_days_rem", f.ConstructionDaysRemaining);
+                                fb.WriteUInt32("primary_depot", f.PrimarySupplyDepotSiteId);
+                            });
+                        }
+
+                        var tierKeys = tandem.PolityTechTiers != null ? new List<uint>(tandem.PolityTechTiers.Keys) : new List<uint>();
+                        tierKeys.Sort();
+                        ts.WriteInt32("tier_count", tierKeys.Count);
+                        for (int i = 0; i < tierKeys.Count; i++)
+                        {
+                            uint pid = tierKeys[i];
+                            ts.WriteBlock("t_" + i.ToString(CultureInfo.InvariantCulture), tb =>
+                            {
+                                tb.WriteUInt32("pid", pid);
+                                tb.WriteInt32("tier", tandem.PolityTechTiers[pid]);
+                            });
+                        }
+
+                        var wconKeys = tandem.PolityWcon != null ? new List<uint>(tandem.PolityWcon.Keys) : new List<uint>();
+                        wconKeys.Sort();
+                        ts.WriteInt32("wcon_count", wconKeys.Count);
+                        for (int i = 0; i < wconKeys.Count; i++)
+                        {
+                            uint pid = wconKeys[i];
+                            ts.WriteBlock("w_" + i.ToString(CultureInfo.InvariantCulture), wb =>
+                            {
+                                wb.WriteUInt32("pid", pid);
+                                wb.WriteInt32("wcon", tandem.PolityWcon[pid]);
+                            });
+                        }
+                    });
+                }
 
                 header.FlushTo(stream);
 
@@ -445,6 +502,59 @@ namespace Civis.Metropolis.CoreAdapter
                         }
                     }
 
+                    var restoredTandem = new TandemPersistenceState();
+                    if (header.Contains("tandem_state") && header.TryGetBlock("tandem_state", out KeyedBlockReader ts))
+                    {
+                        int fCount = ts.GetInt32("facility_count", 0);
+                        for (int i = 0; i < fCount; i++)
+                        {
+                            string fk = "f_" + i.ToString(CultureInfo.InvariantCulture);
+                            if (ts.Contains(fk) && ts.TryGetBlock(fk, out KeyedBlockReader fb))
+                            {
+                                restoredTandem.Facilities.Add(new TandemFacilityRecord
+                                {
+                                    SiteId = fb.GetUInt32("site_id", 0u),
+                                    PolityId = fb.GetUInt32("polity_id", 0u),
+                                    StructureId = fb.GetString("structure_id", string.Empty),
+                                    DisplayName = fb.GetString("display_name", string.Empty),
+                                    TileX = fb.GetInt32("tx", 0),
+                                    TileY = fb.GetInt32("ty", 0),
+                                    IsCoastal = fb.GetBool("is_coastal", false),
+                                    ConstructionDaysRemaining = fb.GetInt32("build_days_rem", 0),
+                                    PrimarySupplyDepotSiteId = fb.GetUInt32("primary_depot", 0u)
+                                });
+                            }
+                        }
+
+                        int tCount = ts.GetInt32("tier_count", 0);
+                        for (int i = 0; i < tCount; i++)
+                        {
+                            string tk = "t_" + i.ToString(CultureInfo.InvariantCulture);
+                            if (ts.Contains(tk) && ts.TryGetBlock(tk, out KeyedBlockReader tb))
+                            {
+                                uint pid = tb.GetUInt32("pid", 0u);
+                                if (pid != 0u)
+                                {
+                                    restoredTandem.PolityTechTiers[pid] = tb.GetInt32("tier", 1);
+                                }
+                            }
+                        }
+
+                        int wCount = ts.GetInt32("wcon_count", 0);
+                        for (int i = 0; i < wCount; i++)
+                        {
+                            string wk = "w_" + i.ToString(CultureInfo.InvariantCulture);
+                            if (ts.Contains(wk) && ts.TryGetBlock(wk, out KeyedBlockReader wb))
+                            {
+                                uint pid = wb.GetUInt32("pid", 0u);
+                                if (pid != 0u)
+                                {
+                                    restoredTandem.PolityWcon[pid] = wb.GetInt32("wcon", 0);
+                                }
+                            }
+                        }
+                    }
+
                     CivisWorldState world = KeyedSerializer.ReadWorld(reader);
                     string computedChecksum = KeyedSerializer.WorldChecksum(world);
 
@@ -469,6 +579,7 @@ namespace Civis.Metropolis.CoreAdapter
                         MapBounds = restoredBounds,
                         GodSandbox = sandbox,
                         SettlementStates = restoredSettlements,
+                        TandemState = restoredTandem,
                         SavedUtc = savedUtc,
                         WorldChecksum = computedChecksum,
                         World = world

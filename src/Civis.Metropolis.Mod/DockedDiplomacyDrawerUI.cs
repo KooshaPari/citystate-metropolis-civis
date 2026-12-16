@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using Civis.Metropolis.CoreAdapter;
+using Civis.Metropolis.CoreAdapter.Economy;
+using Civis.Metropolis.CoreAdapter.Warfare;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -29,6 +31,9 @@ namespace Civis.Metropolis.Mod
         private Canvas _canvas;
         private TextMeshProUGUI _subtitleLabel;
         private RectTransform _listContent;
+        private Button _tabPolitiesBtn;
+        private Button _tabLogisticsBtn;
+        private int _activeTab; // 0 = Polities & Diplomacy, 1 = Logistics & Forces
         private bool _isOpen;
         private bool _escapeRegistered;
         private bool _disposed;
@@ -103,6 +108,15 @@ namespace Civis.Metropolis.Mod
             }
 
             ClearChildren(_listContent);
+
+            if (_tabPolitiesBtn != null) kit.SetButtonColors(_tabPolitiesBtn, _activeTab == 0);
+            if (_tabLogisticsBtn != null) kit.SetButtonColors(_tabLogisticsBtn, _activeTab == 1);
+
+            if (_activeTab == 1)
+            {
+                RefreshLogisticsAndForcesTab(kit, ctrl);
+                return;
+            }
 
             CivisWorldState world = ctrl.World;
             uint playerId = LivingWorldController.PlayerPolityId;
@@ -273,12 +287,129 @@ namespace Civis.Metropolis.Mod
 
             _subtitleLabel = kit.CreateLabel(root, "Day 0", 24f, 72f, DrawerWidth - 48f, 40f, fontSize: 22f);
 
-            kit.CreateScrollList(root, 20f, 122f, DrawerWidth - 40f, DrawerHeight - 144f, out _listContent, spacing: 10f);
+            float tabW = (DrawerWidth - 52f) * 0.5f;
+            _tabPolitiesBtn = kit.CreateButton(root, "Polities & Diplomacy", 20f, 118f, tabW, 52f, () =>
+            {
+                _activeTab = 0;
+                Refresh();
+            }, fontSize: 22f);
+            _tabLogisticsBtn = kit.CreateButton(root, "Logistics & Forces", 32f + tabW, 118f, tabW, 52f, () =>
+            {
+                _activeTab = 1;
+                Refresh();
+            }, fontSize: 22f);
+
+            kit.CreateScrollList(root, 20f, 180f, DrawerWidth - 40f, DrawerHeight - 202f, out _listContent, spacing: 10f);
 
             if (!_escapeRegistered)
             {
                 SGModAPI.EscapeHandlers.Add(_escapeHandler);
                 _escapeRegistered = true;
+            }
+        }
+
+        private void RefreshLogisticsAndForcesTab(SGModUIResources kit, LivingWorldController ctrl)
+        {
+            float rowW = DrawerWidth - 68f;
+            uint playerId = LivingWorldController.PlayerPolityId;
+            TandemEconomyTrafficBridge econ = _mod.EconomyBridge;
+            TandemWarfareBridge warfare = _mod.WarfareBridge;
+
+            // 1. 5-Good FIFO Stockpile & Military Summary Card
+            RectTransform stockRow = SGModUIResources.AddRow(_listContent, 168f);
+            kit.CreatePanel(stockRow, 0f, 0f, rowW, 162f, main: false);
+
+            int food = econ?.Engine?.GetPolityGoodTotal(playerId, MaterialGood.Food) ?? 0;
+            int fuel = econ?.Engine?.GetPolityGoodTotal(playerId, MaterialGood.Fuel) ?? 0;
+            int steel = econ?.Engine?.GetPolityGoodTotal(playerId, MaterialGood.SteelParts) ?? 0;
+            int munitions = econ?.Engine?.GetPolityGoodTotal(playerId, MaterialGood.Munitions) ?? 0;
+            int power = econ?.Engine?.GetPolityGoodTotal(playerId, MaterialGood.PowerReserve) ?? 0;
+
+            int playerUnits = 0;
+            int aiUnits = 0;
+            foreach (UnitGroupState u in ctrl.World.Units.Values)
+            {
+                if (u.HealthBp <= 0) continue;
+                if (u.PolityId == playerId) playerUnits++;
+                else aiUnits++;
+            }
+
+            string wconLabel = warfare != null ? warfare.GetPlayerWcon().ToString() : "WeaponsFree";
+            int techTier = warfare != null ? warfare.GetPolityTechTier(playerId) : 1;
+
+            kit.CreateLabel(stockRow, "<b>Player 5-Good FIFO Stocks &amp; Forces</b>", 14f, 8f, rowW - 28f, 38f, fontSize: 24f);
+            kit.CreateLabel(stockRow,
+                string.Format(CultureInfo.InvariantCulture, "Food: {0}  ·  Fuel: {1}  ·  SteelParts: {2}  ·  Munitions: {3}  ·  Power: {4}",
+                    food, fuel, steel, munitions, power),
+                14f, 48f, rowW - 28f, 38f, fontSize: 20f);
+            kit.CreateLabel(stockRow,
+                string.Format(CultureInfo.InvariantCulture, "Tech: T{0}  ·  WCON: {1}  ·  Player Units: {2}  ·  AI Units: {3}",
+                    techTier, wconLabel, playerUnits, aiUnits),
+                14f, 88f, rowW - 28f, 34f, fontSize: 20f);
+            int avgCongPct = (econ?.LastObservedAvgCongestionBp ?? 0) / 100;
+            kit.CreateLabel(stockRow,
+                string.Format(CultureInfo.InvariantCulture, "Live Road Congestion: {0}%  ·  Convoy Edges: {1}  ·  WaterGrid: {2}",
+                    avgCongPct, econ?.ActiveRouteEdgeCount ?? 0, (warfare != null && warfare.WaterGridBaked) ? "Ready" : "Baking"),
+                14f, 122f, rowW - 28f, 32f, fontSize: 19f);
+
+            // 2. Active Convoys & Road Congestion Delays
+            if (econ != null && econ.Engine != null)
+            {
+                IReadOnlyList<ConvoyDelayStatus> convoys = econ.Engine.Convoys.GetConvoyStatuses(ctrl.World);
+                RectTransform convHeader = SGModUIResources.AddRow(_listContent, 46f);
+                kit.CreateLabel(convHeader, "<b>Active Convoys (" + convoys.Count + ")</b>", 8f, 4f, rowW - 16f, 38f, fontSize: 23f);
+
+                if (convoys.Count == 0)
+                {
+                    RectTransform emptyRow = SGModUIResources.AddRow(_listContent, 56f);
+                    kit.CreatePanel(emptyRow, 0f, 0f, rowW, 50f, main: false);
+                    kit.CreateLabel(emptyRow, "No active convoys in transit.", 14f, 8f, rowW - 28f, 34f, fontSize: 20f);
+                }
+                else
+                {
+                    int limit = Math.Min(convoys.Count, 8);
+                    for (int i = 0; i < limit; i++)
+                    {
+                        ConvoyDelayStatus c = convoys[i];
+                        RectTransform cRow = SGModUIResources.AddRow(_listContent, 86f);
+                        kit.CreatePanel(cRow, 0f, 0f, rowW, 80f, main: false);
+                        string l1 = string.Format(CultureInfo.InvariantCulture,
+                            "<b>Convoy #{0}</b> [{1}] {2} x{3}  (Site {4} -> {5})",
+                            c.ConvoyId, c.Mode, c.Good, c.Quantity, c.OriginSiteId, c.DestSiteId);
+                        string l2 = string.Format(CultureInfo.InvariantCulture,
+                            "Status: {0}  ·  Road Congestion: {1}%  ·  Delay Ticks: {2}",
+                            c.Status, c.CurrentCongestionBp / 100, c.CongestionDelayTicks);
+                        kit.CreateLabel(cRow, l1, 14f, 6f, rowW - 28f, 34f, fontSize: 20f);
+                        kit.CreateLabel(cRow, l2, 14f, 42f, rowW - 28f, 32f, fontSize: 19f);
+                    }
+                }
+
+                // 3. Causal Shortage Tracer Readouts
+                RectTransform traceHeader = SGModUIResources.AddRow(_listContent, 46f);
+                kit.CreateLabel(traceHeader, "<b>Causal Shortage Diagnostics</b>", 8f, 4f, rowW - 16f, 38f, fontSize: 23f);
+
+                int shortagesShown = 0;
+                foreach (FacilityInstance fac in econ.Engine.Facilities.Values)
+                {
+                    if (fac.PolityId != playerId) continue;
+                    CausalShortageTrace trace = econ.Engine.ShortageTracer.TraceSiteShortage(fac.SiteId);
+                    if (trace != null && trace.HasShortage)
+                    {
+                        RectTransform tRow = SGModUIResources.AddRow(_listContent, 96f);
+                        kit.CreatePanel(tRow, 0f, 0f, rowW, 90f, main: false);
+                        kit.CreateLabel(tRow, "<b>" + fac.DisplayName + "</b> [SHORTAGE]", 14f, 6f, rowW - 28f, 32f, fontSize: 20f);
+                        kit.CreateLabel(tRow, trace.SummaryLine, 14f, 38f, rowW - 28f, 48f, fontSize: 18f, wrap: true);
+                        shortagesShown++;
+                        if (shortagesShown >= 6) break;
+                    }
+                }
+
+                if (shortagesShown == 0)
+                {
+                    RectTransform okRow = SGModUIResources.AddRow(_listContent, 56f);
+                    kit.CreatePanel(okRow, 0f, 0f, rowW, 50f, main: false);
+                    kit.CreateLabel(okRow, "All player facilities & supply chains healthy (0 shortages).", 14f, 8f, rowW - 28f, 34f, fontSize: 20f);
+                }
             }
         }
 

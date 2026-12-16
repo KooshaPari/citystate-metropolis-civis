@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using Civis.Metropolis.CoreAdapter;
+using Civis.Metropolis.CoreAdapter.Economy;
+using Civis.Metropolis.CoreAdapter.Warfare;
 using Wsii.Civis.Core;
 
 namespace Civis.Metropolis.Tests
@@ -21,6 +23,7 @@ namespace Civis.Metropolis.Tests
             run("M15B_PolityRoadGraph_ZeroDisconnectedStubs_AllEmittedSegmentsConnected", () => TestConnectedRoadGraphZeroStubs(repoRoot));
             run("M15B_EarlyGameFoundingRush_15Days_ActiveSpendConnectedStreetsBuildingsAndClaim", () => TestEarlyGameFoundingRush15Days(repoRoot));
             run("M15B_DockedStripLayout_VanillaModernUI_TopCornerModToolbar_AndDefectInjection", TestDockedStripLayoutMath);
+            run("M2M3_TandemSaveRoundTrip_AndInfrastructureCatalogLoad", () => TestTandemSaveRoundTripAndCatalog(repoRoot));
         }
 
         private static void Assert(bool condition, string message)
@@ -731,6 +734,81 @@ namespace Civis.Metropolis.Tests
             AssertThrows<ArgumentOutOfRangeException>(
                 () => DockedStripLayout.ComputeDockedStripRect(float.NaN, 176f, 272f, 280f, 392f, true),
                 "NaN canvasHeight must throw");
+        }
+
+        private static void TestTandemSaveRoundTripAndCatalog(string repoRoot)
+        {
+            // 1. Verify data/packs/modern-default/infrastructure.json loads all 12 required structures
+            GameCapabilityCatalog catalog = GameCapabilityCatalogLoader.LoadFromModRoot(repoRoot);
+            Assert(catalog != null && catalog.Structures.Count == 12,
+                "Expected 12 structures in infrastructure.json, got " + (catalog != null ? catalog.Structures.Count : 0));
+
+            // 2. Verify M1+M2+M3 save round-trip with TandemPersistenceState in StrictTest mode
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 20261216UL, cityId: "tandem-roundtrip");
+
+            var tandem = new TandemPersistenceState();
+            tandem.Facilities.Add(new TandemFacilityRecord
+            {
+                SiteId = 1001u,
+                PolityId = LivingWorldController.PlayerPolityId,
+                StructureId = "SupplyDepot",
+                DisplayName = "Player Supply Depot #1001",
+                TileX = 8,
+                TileY = 8,
+                IsCoastal = false,
+                ConstructionDaysRemaining = 2,
+                PrimarySupplyDepotSiteId = 1001u
+            });
+            tandem.Facilities.Add(new TandemFacilityRecord
+            {
+                SiteId = 1002u,
+                PolityId = LivingWorldController.PlayerPolityId,
+                StructureId = "RadarStation",
+                DisplayName = "Player Radar #1002",
+                TileX = 8,
+                TileY = 7,
+                IsCoastal = false,
+                ConstructionDaysRemaining = 0,
+                PrimarySupplyDepotSiteId = 1001u
+            });
+            tandem.PolityTechTiers[LivingWorldController.PlayerPolityId] = 3;
+            tandem.PolityTechTiers[2u] = 2;
+            tandem.PolityWcon[LivingWorldController.PlayerPolityId] = (int)WeaponsControlOrder.WeaponsTight;
+
+            var envelope = new CivisMetropolisSaveEnvelope
+            {
+                FormatVersion = CivisMetropolisSaveCodec.CurrentFormatVersion,
+                ModVersion = "0.3.0",
+                CoreCommitSha = CoreSelfCheck.PinnedCoreCommitSha,
+                ActivePackId = pack.PackId,
+                MapWorldSizeMeters = ctrl.Bounds.WorldSizeMeters,
+                MapGridDimension = ctrl.Grid.GridDimension,
+                MapIsExtended = ctrl.Bounds.IsExtendedMap,
+                MapBounds = ctrl.Bounds,
+                GodSandbox = ctrl.SandboxSettings.Clone(),
+                SettlementStates = ctrl.SnapshotSettlementStates(),
+                TandemState = tandem,
+                World = ctrl.World
+            };
+
+            byte[] bytes = CivisMetropolisSaveCodec.Serialize(envelope);
+            CivisMetropolisSaveEnvelope restored = CivisMetropolisSaveCodec.Deserialize(bytes, CivisSaveLoadOptions.StrictTest());
+
+            Assert(restored.TandemState != null, "Restored TandemState must not be null");
+            Assert(restored.TandemState.Facilities.Count == 2,
+                "Expected 2 restored facilities, got " + restored.TandemState.Facilities.Count);
+            Assert(restored.TandemState.Facilities[0].StructureId == "SupplyDepot"
+                && restored.TandemState.Facilities[0].ConstructionDaysRemaining == 2,
+                "SupplyDepot record mismatch after round-trip");
+            Assert(restored.TandemState.Facilities[1].StructureId == "RadarStation",
+                "RadarStation record mismatch after round-trip");
+            Assert(restored.TandemState.PolityTechTiers[LivingWorldController.PlayerPolityId] == 3
+                && restored.TandemState.PolityTechTiers[2u] == 2,
+                "Polity tech tiers mismatch after round-trip");
+            Assert(restored.TandemState.PolityWcon[LivingWorldController.PlayerPolityId] == (int)WeaponsControlOrder.WeaponsTight,
+                "Polity WCON mismatch after round-trip");
         }
 
         private static string QuantizeKey(float x, float z)

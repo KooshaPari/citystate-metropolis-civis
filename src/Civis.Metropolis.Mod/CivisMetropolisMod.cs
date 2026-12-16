@@ -4,6 +4,8 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using Civis.Metropolis.CoreAdapter;
+using Civis.Metropolis.CoreAdapter.Economy;
+using Civis.Metropolis.CoreAdapter.Warfare;
 using Civis.Metropolis.Mod.HarmonyShims;
 using UnityEngine;
 using Wsii.Civis.Core;
@@ -24,7 +26,7 @@ namespace Civis.Metropolis.Mod
     /// </summary>
     public sealed class CivisMetropolisMod : SGCodeMod
     {
-        public const string ModVersion = "0.2.6";
+        public const string ModVersion = "0.3.0";
         private const string LogPrefix = "[CivisMetropolis] ";
 
         public static CivisMetropolisMod Instance { get; private set; }
@@ -32,7 +34,9 @@ namespace Civis.Metropolis.Mod
         private CivisModSettings _settings = new CivisModSettings();
         private CoreSelfCheckReport _selfCheckReport;
         private ModernDataPack _activePack;
+        private GameCapabilityCatalog _baseCatalog;
         private string _packError = string.Empty;
+        private string _catalogError = string.Empty;
 
         // Rebindable keys registered once in OnLoad (avoids F7 Mod Console and F8)
         public SGModKey OverlayKey { get; private set; }
@@ -45,12 +49,16 @@ namespace Civis.Metropolis.Mod
         public DockedCivisToolbarUI DockedToolbar { get; private set; }
         public DockedDiplomacyDrawerUI DiplomacyDrawer { get; private set; }
         public AiSettlementBuilder SettlementBuilder { get; private set; }
+        public TandemFacilityBridge FacilityBridge { get; private set; }
+        public TandemEconomyTrafficBridge EconomyBridge { get; private set; }
+        public TandemWarfareBridge WarfareBridge { get; private set; }
 
         private GameObject _sceneHost;
         private MapBoundsSnapshot _liveBounds;
         private CivisWorldState _loadedWorld;
         private GodSandboxSettings _loadedSandbox;
         private List<PolitySettlementState> _loadedSettlements;
+        private TandemPersistenceState _loadedTandemState;
         private bool _loadedFromSaveFile;
 
         public override void OnLoad()
@@ -109,6 +117,22 @@ namespace Civis.Metropolis.Mod
                 throw;
             }
 
+            try
+            {
+                _baseCatalog = TandemFacilityBridge.LoadCatalogFromModRoot(Folder);
+                _catalogError = string.Empty;
+                Log(LogPrefix + "GameCapabilityCatalog loaded: pack=" + _baseCatalog.PackId
+                    + ", facilities=" + _baseCatalog.Structures.Count
+                    + ", schema=v" + _baseCatalog.SchemaVersion);
+            }
+            catch (Exception ex)
+            {
+                _baseCatalog = null;
+                _catalogError = ex.Message;
+                LogError(LogPrefix + "Failed to load infrastructure.json from '" + Folder + "': " + ex.Message);
+                throw;
+            }
+
             // Install fail-soft Harmony sovereign territory build gating patches
             TerritoryBuildGateShim.Install(this);
 
@@ -118,8 +142,10 @@ namespace Civis.Metropolis.Mod
 
             // Subscribe once in OnLoad (wrapped in try/catch by game; guarded internally too)
             SGModAPI.DayPassed += OnDayPassed;
+            SGModAPI.TrafficUpdated += OnTrafficUpdated;
+            SGModAPI.RoadNetworkChanged += OnRoadNetworkChanged;
 
-            Log(LogPrefix + "M1.5 initialized (hotkeys: Overlay=F9, CivisTool=F10; Harmony=" + TerritoryBuildGateShim.StatusSummary + ").");
+            Log(LogPrefix + "M2+M3 Tandem initialized (hotkeys: Overlay=F9, CivisTool=F10; Harmony=" + TerritoryBuildGateShim.StatusSummary + ").");
         }
 
         public override void OnSceneReady()
@@ -140,6 +166,12 @@ namespace Civis.Metropolis.Mod
                 DockedToolbar = new DockedCivisToolbarUI(this);
                 DiplomacyDrawer = new DockedDiplomacyDrawerUI(this);
                 SettlementBuilder = new AiSettlementBuilder(this);
+                if (_baseCatalog != null)
+                {
+                    FacilityBridge = new TandemFacilityBridge(this, _baseCatalog);
+                }
+                EconomyBridge = new TandemEconomyTrafficBridge(this);
+                WarfareBridge = new TandemWarfareBridge(this);
 
                 Sprite toolIcon = LoadToolbarSprite();
                 SGModAPI.AddToolButton(
@@ -175,6 +207,7 @@ namespace Civis.Metropolis.Mod
                     _loadedWorld = envelope.World;
                     _loadedSandbox = envelope.GodSandbox ?? new GodSandboxSettings();
                     _loadedSettlements = envelope.SettlementStates ?? new List<PolitySettlementState>();
+                    _loadedTandemState = envelope.TandemState ?? new TandemPersistenceState();
                     _loadedFromSaveFile = true;
                     Log(LogPrefix + "Loaded civis-state.dat from save (v" + envelope.FormatVersion
                         + ", tick=" + _loadedWorld.CurrentTick
@@ -193,6 +226,7 @@ namespace Civis.Metropolis.Mod
                 _loadedWorld = null;
                 _loadedSandbox = null;
                 _loadedSettlements = null;
+                _loadedTandemState = null;
                 _loadedFromSaveFile = false;
                 LogError(LogPrefix + "Failed to load civis-state.dat from '" + folder + "': " + ex.Message);
             }
@@ -241,6 +275,18 @@ namespace Civis.Metropolis.Mod
             // Enqueue any newly emitted starter camp orders (zero duplicates on M1.5 save reload!)
             EnqueuePendingSettlementOrders();
 
+            // Initialize unified M2+M3 Tandem bridges (Facility Catalog, Economy/Traffic, Warfare/AI)
+            if (_baseCatalog != null)
+            {
+                if (FacilityBridge == null) FacilityBridge = new TandemFacilityBridge(this, _baseCatalog);
+                if (EconomyBridge == null) EconomyBridge = new TandemEconomyTrafficBridge(this);
+                if (WarfareBridge == null) WarfareBridge = new TandemWarfareBridge(this);
+
+                FacilityBridge.InitializeForCity(Controller);
+                EconomyBridge.InitializeForCity(Controller, FacilityBridge.MergedCatalog, FacilityBridge, _loadedTandemState);
+                WarfareBridge.InitializeForCity(Controller, EconomyBridge, FacilityBridge, _loadedTandemState);
+            }
+
             if (OverlayRenderer != null)
             {
                 OverlayRenderer.SyncVisibility(Controller.SandboxSettings.OverlayVisible);
@@ -286,6 +332,12 @@ namespace Civis.Metropolis.Mod
                     MapBounds = bounds,
                     GodSandbox = Controller.SandboxSettings.Clone(),
                     SettlementStates = Controller.SnapshotSettlementStates(),
+                    TandemState = new TandemPersistenceState
+                    {
+                        Facilities = EconomyBridge != null ? EconomyBridge.SnapshotFacilities() : new List<TandemFacilityRecord>(),
+                        PolityTechTiers = WarfareBridge != null ? WarfareBridge.SnapshotTechTiers() : new Dictionary<uint, int>(),
+                        PolityWcon = WarfareBridge != null ? WarfareBridge.SnapshotWcon() : new Dictionary<uint, int>()
+                    },
                     SavedUtc = DateTime.UtcNow.ToString("O"),
                     World = Controller.World
                 };
@@ -340,16 +392,28 @@ namespace Civis.Metropolis.Mod
             ui.AddText("CoreSelfCheck: " + selfCheckStatus);
             ui.AddText("Territory Gate Harmony Shims: " + TerritoryBuildGateShim.StatusSummary);
             ui.AddText("Active Data Pack: " + packSummary);
+            string catalogSummary = _baseCatalog != null
+                ? (_baseCatalog.Structures.Count + " functional facilities (schema v" + _baseCatalog.SchemaVersion + ")")
+                : ("FAILED: " + _catalogError);
+            ui.AddText("GameCapabilityCatalog: " + catalogSummary);
             ui.AddText("Live Map Bounds: " + boundsSummary);
 
             ui.AddHeader("Territory Build Gating & Living World");
             if (Controller != null && Controller.IsInitialized)
             {
+                int activeUnits = Controller.World.Units.Count;
+                int activeConvoys = Controller.World.Convoys.Count;
+                int vfxCap = WarfareBridge?.Battlefield?.VfxBudget?.MaxActiveVfx ?? VfxBudgetGovernor.DefaultMaxActiveVfx;
                 ui.AddText(
                     "Active Day: " + Controller.DayCount
                     + "  |  Polities: " + Controller.World.Polities.Count
                     + "  |  Sites: " + Controller.World.Sites.Count
                     + "  |  Camps Built: " + (SettlementBuilder != null ? SettlementBuilder.ExecutedOrdersCount : 0));
+                ui.AddText(
+                    "Tandem Forces: Units=" + activeUnits
+                    + "  |  Convoys=" + activeConvoys
+                    + "  |  Facilities=" + (EconomyBridge?.Engine?.Facilities.Count ?? 0)
+                    + "  |  VFX Cap=" + vfxCap);
             }
             else
             {
@@ -563,6 +627,79 @@ namespace Civis.Metropolis.Mod
             }
         }
 
+        public bool TryPlayerBuildFacility(string structureId, TileCoord tile, Vector3 hitPoint)
+        {
+            if (Controller == null || !Controller.IsInitialized || FacilityBridge == null || EconomyBridge == null)
+            {
+                return false;
+            }
+
+            bool ok = FacilityBridge.TryPlacePlayerFacility(Controller, EconomyBridge, structureId, tile, hitPoint, out string message);
+            if (!ok)
+            {
+                try { SFX._?.PlayUI("wrong"); } catch { }
+                SGModAPI.Notify(message, 3f);
+                return false;
+            }
+
+            try { SFX._?.PlayUI("click"); } catch { }
+            NotifyWorldMutated(message);
+            return true;
+        }
+
+        public void CyclePlayerWcon()
+        {
+            if (WarfareBridge == null)
+            {
+                return;
+            }
+
+            WeaponsControlOrder next = WarfareBridge.CyclePlayerWcon();
+            DockedToolbar?.Refresh();
+            DiplomacyDrawer?.Refresh();
+            SGModAPI.Notify("Civis WCON: " + next, 2.5f);
+        }
+
+        public bool TryPlayerProduceUnit(CombinedArmsUnitRole role)
+        {
+            if (WarfareBridge == null)
+            {
+                return false;
+            }
+
+            bool ok = WarfareBridge.TryProducePlayerUnit(role, out string message);
+            if (!ok)
+            {
+                try { SFX._?.PlayUI("wrong"); } catch { }
+                SGModAPI.Notify(message, 3.5f);
+                return false;
+            }
+
+            try { SFX._?.PlayUI("click"); } catch { }
+            NotifyWorldMutated(message);
+            return true;
+        }
+
+        private void OnTrafficUpdated()
+        {
+            if (Controller == null || !Controller.IsInitialized)
+            {
+                return;
+            }
+
+            EconomyBridge?.OnTrafficUpdated();
+        }
+
+        private void OnRoadNetworkChanged()
+        {
+            if (Controller == null || !Controller.IsInitialized)
+            {
+                return;
+            }
+
+            EconomyBridge?.MarkRoadGraphDirty();
+        }
+
         private void OnDayPassed()
         {
             if (Controller == null || !Controller.IsInitialized)
@@ -576,6 +713,10 @@ namespace Civis.Metropolis.Mod
 
             DiplomacyTickSummary dipSummary = Controller.AdvanceDay(dryLandCheck, out PolityDevelopmentTickSummary devSummary);
             EnqueuePendingSettlementOrders();
+
+            // Step M2 Material Economy & M3 Tandem AI Commander / Combined-Arms Battlefield
+            EconomyBridge?.StepDay();
+            WarfareBridge?.StepDay();
 
             OverlayRenderer?.MarkDirty();
             DockedToolbar?.Refresh();
@@ -628,6 +769,24 @@ namespace Civis.Metropolis.Mod
                 DiplomacyDrawer = null;
             }
 
+            if (WarfareBridge != null)
+            {
+                WarfareBridge.Dispose();
+                WarfareBridge = null;
+            }
+
+            if (EconomyBridge != null)
+            {
+                EconomyBridge.Dispose();
+                EconomyBridge = null;
+            }
+
+            if (FacilityBridge != null)
+            {
+                FacilityBridge.Dispose();
+                FacilityBridge = null;
+            }
+
             if (SettlementBuilder != null)
             {
                 SettlementBuilder.Dispose();
@@ -656,6 +815,7 @@ namespace Civis.Metropolis.Mod
             _loadedWorld = null;
             _loadedSandbox = null;
             _loadedSettlements = null;
+            _loadedTandemState = null;
             _loadedFromSaveFile = false;
         }
 

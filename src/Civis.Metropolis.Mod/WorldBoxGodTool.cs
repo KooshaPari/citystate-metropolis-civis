@@ -12,7 +12,8 @@ namespace Civis.Metropolis.Mod
         SpawnPolityHQ = 2,
         SpawnFOB = 3,
         SpawnRaiderCamp = 4,
-        ClaimTile = 5
+        ClaimTile = 5,
+        BuildFacility = 6
     }
 
     /// <summary>
@@ -24,6 +25,7 @@ namespace Civis.Metropolis.Mod
     {
         public CivisMapToolMode Mode { get; set; } = CivisMapToolMode.ClaimTile;
         public uint SelectedPolityId { get; set; } = LivingWorldController.PlayerPolityId;
+        public string SelectedFacilityId { get; set; } = "SupplyDepot";
 
         private void OnEnable()
         {
@@ -152,10 +154,16 @@ namespace Civis.Metropolis.Mod
                     mod.NotifyWorldMutated("Spawned Raider Camp '" + raider.Name + "' at " + tile);
                     break;
                 }
+
+                case CivisMapToolMode.BuildFacility:
+                {
+                    mod.TryPlayerBuildFacility(SelectedFacilityId, tile, hitPoint);
+                    break;
+                }
             }
         }
 
-        private static string FormatModeCaption(CivisMapToolMode mode)
+        private string FormatModeCaption(CivisMapToolMode mode)
         {
             switch (mode)
             {
@@ -164,6 +172,7 @@ namespace Civis.Metropolis.Mod
                 case CivisMapToolMode.SpawnPolityHQ: return "SPAWN POLITY HQ";
                 case CivisMapToolMode.SpawnFOB: return "SPAWN FOB";
                 case CivisMapToolMode.SpawnRaiderCamp: return "SPAWN RAIDER CAMP";
+                case CivisMapToolMode.BuildFacility: return "BUILD " + (SelectedFacilityId ?? "FACILITY").ToUpperInvariant();
                 default: return "INSPECT";
             }
         }
@@ -177,6 +186,7 @@ namespace Civis.Metropolis.Mod
                 case CivisMapToolMode.SpawnPolityHQ: return new Color(0.25f, 0.92f, 0.45f);
                 case CivisMapToolMode.SpawnFOB: return new Color(1f, 0.8f, 0.2f);
                 case CivisMapToolMode.SpawnRaiderCamp: return new Color(0.95f, 0.25f, 0.25f);
+                case CivisMapToolMode.BuildFacility: return new Color(0.30f, 0.92f, 0.72f);
                 default: return Color.white;
             }
         }
@@ -236,10 +246,32 @@ namespace Civis.Metropolis.Mod
 
                 // 3. Gently materialize queued physical AI settlements (up to 2 orders per frame when busy)
                 mod.SettlementBuilder?.ProcessQueueBudget(maxOrders: 2);
+
+                // 4. Staggered lot telemetry sweep & lazy WaterNavGrid baking (zero hitch)
+                mod.EconomyBridge?.PumpLotTelemetryBatch(256);
+                mod.WarfareBridge?.PumpWaterNavGridBake();
             }
             catch (Exception ex)
             {
                 CivisMetropolisMod.Instance?.LogError("[CivisMetropolis] CivisHotkeyController error: " + ex.Message);
+            }
+        }
+
+        private void LateUpdate()
+        {
+            try
+            {
+                CivisMetropolisMod mod = CivisMetropolisMod.Instance;
+                if (mod == null || mod.Controller == null || !mod.Controller.IsInitialized)
+                {
+                    return;
+                }
+
+                mod.WarfareBridge?.RenderFrame();
+            }
+            catch (Exception ex)
+            {
+                CivisMetropolisMod.Instance?.LogError("[CivisMetropolis] CivisHotkeyController.LateUpdate error: " + ex.Message);
             }
         }
     }
