@@ -134,6 +134,8 @@ namespace Civis.Metropolis.CoreAdapter
                     gs.WriteBool("overlay_visible", sandbox.OverlayVisible);
                     gs.WriteInt32("territory_enforcement", (int)sandbox.TerritoryEnforcement);
                     gs.WriteInt32("map_mode", (int)sandbox.MapMode);
+                    gs.WriteInt32("delegation_mask", (int)sandbox.Delegation);
+                    gs.WriteInt32("ai_difficulty_tier", (int)sandbox.DifficultyTier);
                 });
 
                 header.WriteBlock("map_bounds", mb =>
@@ -370,6 +372,20 @@ namespace Civis.Metropolis.CoreAdapter
                             sandbox.MapMode = Enum.IsDefined(typeof(CivisMapMode), rawMode)
                                 ? (CivisMapMode)rawMode
                                 : CivisMapMode.Political;
+                        }
+
+                        if (gs.Contains("delegation_mask"))
+                        {
+                            int rawMask = gs.GetInt32("delegation_mask", (int)DelegationMask.Manual);
+                            sandbox.Delegation = (DelegationMask)(rawMask & (int)(DelegationMask.MayorBot | DelegationMask.PresidentBot | DelegationMask.GeneralBot));
+                        }
+
+                        if (gs.Contains("ai_difficulty_tier"))
+                        {
+                            int rawTier = gs.GetInt32("ai_difficulty_tier", (int)AiDifficultyTier.Standard);
+                            sandbox.DifficultyTier = Enum.IsDefined(typeof(AiDifficultyTier), rawTier)
+                                ? (AiDifficultyTier)rawTier
+                                : AiDifficultyTier.Standard;
                         }
                     }
 

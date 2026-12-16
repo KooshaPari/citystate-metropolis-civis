@@ -3,6 +3,22 @@ using Wsii.Civis.Core;
 
 namespace Civis.Metropolis.CoreAdapter
 {
+    [Flags]
+    public enum DelegationMask
+    {
+        Manual = 0,
+        MayorBot = 1 << 0,
+        PresidentBot = 1 << 1,
+        GeneralBot = 1 << 2
+    }
+
+    public enum AiDifficultyTier
+    {
+        Standard = 0,
+        Tactical = 1,
+        GrandCommander = 2
+    }
+
     /// <summary>
     /// WorldBox-style sandbox controls for Civis Metropolis.
     /// Uses integer math exclusively (AggressionLevel in [0, 100], mapped to basis points).
@@ -33,6 +49,10 @@ namespace Civis.Metropolis.CoreAdapter
 
         public CivisMapMode MapMode { get; set; } = CivisMapMode.Political;
 
+        public DelegationMask Delegation { get; set; } = DelegationMask.Manual;
+
+        public AiDifficultyTier DifficultyTier { get; set; } = AiDifficultyTier.Standard;
+
         public GodSandboxSettings Clone()
         {
             return new GodSandboxSettings
@@ -42,7 +62,9 @@ namespace Civis.Metropolis.CoreAdapter
                 GodInfiniteSupply = GodInfiniteSupply,
                 OverlayVisible = OverlayVisible,
                 TerritoryEnforcement = TerritoryEnforcement,
-                MapMode = MapMode
+                MapMode = MapMode,
+                Delegation = Delegation,
+                DifficultyTier = DifficultyTier
             };
         }
 
@@ -58,7 +80,9 @@ namespace Civis.Metropolis.CoreAdapter
                 && GodInfiniteSupply == other.GodInfiniteSupply
                 && OverlayVisible == other.OverlayVisible
                 && TerritoryEnforcement == other.TerritoryEnforcement
-                && MapMode == other.MapMode;
+                && MapMode == other.MapMode
+                && Delegation == other.Delegation
+                && DifficultyTier == other.DifficultyTier;
         }
     }
 }
