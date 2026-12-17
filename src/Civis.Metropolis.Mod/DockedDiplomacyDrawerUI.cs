@@ -411,6 +411,122 @@ namespace Civis.Metropolis.Mod
                     kit.CreateLabel(okRow, "All player facilities & supply chains healthy (0 shortages).", 14f, 8f, rowW - 28f, 34f, fontSize: 20f);
                 }
             }
+
+            // 4. Full Warfare (M4/M5) status, delegation hats, and quick unit spam.
+            var fullWarfare = _mod.FullWarfareBridge;
+            int structureCount = fullWarfare != null ? fullWarfare.StructureCount : 0;
+            int arsenalUnitCount = fullWarfare != null ? fullWarfare.ArsenalUnitCount : 0;
+            int activePatrolCount = fullWarfare != null ? fullWarfare.ActivePatrolCount : 0;
+            int queuedOrderCount = fullWarfare != null ? fullWarfare.QueuedOrderCount : 0;
+            long tollRevenueMinor = fullWarfare != null ? fullWarfare.TotalTollRevenueMinor : 0L;
+
+            RectTransform fwHeader = SGModUIResources.AddRow(_listContent, 46f);
+            kit.CreateLabel(fwHeader, "<b>Full Warfare (M4/M5)</b>", 8f, 4f, rowW - 16f, 38f, fontSize: 23f);
+
+            RectTransform fwRow = SGModUIResources.AddRow(_listContent, 110f);
+            kit.CreatePanel(fwRow, 0f, 0f, rowW, 104f, main: false);
+            kit.CreateLabel(fwRow,
+                string.Format(CultureInfo.InvariantCulture,
+                    "Structures: {0}  ·  Arsenal Units: {1}  ·  Ambient Patrols: {2}",
+                    structureCount, arsenalUnitCount, activePatrolCount),
+                14f, 8f, rowW - 28f, 42f, fontSize: 20f, wrap: false);
+            kit.CreateLabel(fwRow,
+                string.Format(CultureInfo.InvariantCulture,
+                    "Border Toll Revenue: {0:N0} minor  ·  Queued Orders: {1}",
+                    tollRevenueMinor, queuedOrderCount),
+                14f, 56f, rowW - 28f, 40f, fontSize: 20f, wrap: false);
+
+            DelegationMask delegation = ResolveDelegationMask(_mod);
+            // DelegationMask.Mayor / President / General (flags 1, 2, 4).
+            const DelegationMask MayorHat = (DelegationMask)1;
+            const DelegationMask PresidentHat = (DelegationMask)2;
+            const DelegationMask GeneralHat = (DelegationMask)4;
+            RectTransform hatRow = SGModUIResources.AddRow(_listContent, 82f);
+            kit.CreatePanel(hatRow, 0f, 0f, rowW, 76f, main: false);
+            kit.CreateLabel(hatRow, "<b>Delegation Hats</b>", 14f, 4f, rowW - 28f, 32f, fontSize: 20f, wrap: false);
+            float hatGap = 8f;
+            float hatBtnW = (rowW - 28f - (hatGap * 2f)) / 3f;
+            Button mayorHatBtn = kit.CreateButton(hatRow, "MayorBot", 14f, 40f, hatBtnW, 32f, () =>
+            {
+                fullWarfare?.ToggleDelegationHat(MayorHat);
+                Refresh();
+            }, fontSize: 18f);
+            Button presidentHatBtn = kit.CreateButton(hatRow, "PresidentBot", 14f + hatBtnW + hatGap, 40f, hatBtnW, 32f, () =>
+            {
+                fullWarfare?.ToggleDelegationHat(PresidentHat);
+                Refresh();
+            }, fontSize: 18f);
+            Button generalHatBtn = kit.CreateButton(hatRow, "GeneralBot", 14f + ((hatBtnW + hatGap) * 2f), 40f, hatBtnW, 32f, () =>
+            {
+                fullWarfare?.ToggleDelegationHat(GeneralHat);
+                Refresh();
+            }, fontSize: 18f);
+            kit.SetButtonColors(mayorHatBtn, (delegation & MayorHat) != 0);
+            kit.SetButtonColors(presidentHatBtn, (delegation & PresidentHat) != 0);
+            kit.SetButtonColors(generalHatBtn, (delegation & GeneralHat) != 0);
+
+            RectTransform spamHeader = SGModUIResources.AddRow(_listContent, 46f);
+            kit.CreateLabel(spamHeader, "<b>Quick Unit Spam</b>", 8f, 4f, rowW - 16f, 38f, fontSize: 23f);
+            RectTransform spamRow1 = SGModUIResources.AddRow(_listContent, 82f);
+            kit.CreatePanel(spamRow1, 0f, 0f, rowW, 76f, main: false);
+            RectTransform spamRow2 = SGModUIResources.AddRow(_listContent, 82f);
+            kit.CreatePanel(spamRow2, 0f, 0f, rowW, 76f, main: false);
+            float spamGap = 8f;
+            float spamBtnW = (rowW - 28f - (spamGap * 2f)) / 3f;
+            kit.CreateButton(spamRow1, "FPV Drones x4", 14f, 12f, spamBtnW, 52f, () =>
+            {
+                fullWarfare?.EnqueueQuickSpam("micro_fpv_kamikaze_drone");
+                Refresh();
+            }, fontSize: 18f);
+            kit.CreateButton(spamRow1, "Rifle Squad x2", 14f + spamBtnW + spamGap, 12f, spamBtnW, 52f, () =>
+            {
+                fullWarfare?.EnqueueQuickSpam("rifle_squad");
+                Refresh();
+            }, fontSize: 18f);
+            kit.CreateButton(spamRow1, "81mm Mortar", 14f + ((spamBtnW + spamGap) * 2f), 12f, spamBtnW, 52f, () =>
+            {
+                fullWarfare?.EnqueueQuickSpam("mortar_squad_81mm");
+                Refresh();
+            }, fontSize: 18f);
+            kit.CreateButton(spamRow2, "155mm SPG", 14f, 12f, spamBtnW, 52f, () =>
+            {
+                fullWarfare?.EnqueueQuickSpam("spg_howitzer_155mm");
+                Refresh();
+            }, fontSize: 18f);
+            kit.CreateButton(spamRow2, "HIMARS", 14f + spamBtnW + spamGap, 12f, spamBtnW, 52f, () =>
+            {
+                fullWarfare?.EnqueueQuickSpam("precision_mlrs_himars");
+                Refresh();
+            }, fontSize: 18f);
+            kit.CreateButton(spamRow2, "MBT", 14f + ((spamBtnW + spamGap) * 2f), 12f, spamBtnW, 52f, () =>
+            {
+                fullWarfare?.EnqueueQuickSpam("main_battle_tank");
+                Refresh();
+            }, fontSize: 18f);
+        }
+
+        private static DelegationMask ResolveDelegationMask(CivisMetropolisMod mod)
+        {
+            DelegationMask fallback = (DelegationMask)0;
+            if (mod == null || mod.Controller == null || mod.Controller.SandboxSettings == null)
+            {
+                return fallback;
+            }
+
+            GodSandboxSettings sandbox = mod.Controller.SandboxSettings;
+            System.Reflection.PropertyInfo prop = typeof(GodSandboxSettings).GetProperty("DefaultDelegationMask");
+            if (prop == null)
+            {
+                prop = typeof(GodSandboxSettings).GetProperty("Delegation");
+            }
+
+            if (prop == null)
+            {
+                return fallback;
+            }
+
+            object value = prop.GetValue(sandbox, null);
+            return value is DelegationMask ? (DelegationMask)value : fallback;
         }
 
         private bool HandleEscape()

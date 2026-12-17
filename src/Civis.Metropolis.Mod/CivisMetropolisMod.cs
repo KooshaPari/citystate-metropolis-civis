@@ -26,7 +26,7 @@ namespace Civis.Metropolis.Mod
     /// </summary>
     public sealed class CivisMetropolisMod : SGCodeMod
     {
-        public const string ModVersion = "0.3.0";
+        public const string ModVersion = "0.4.0";
         private const string LogPrefix = "[CivisMetropolis] ";
 
         public static CivisMetropolisMod Instance { get; private set; }
@@ -54,6 +54,7 @@ namespace Civis.Metropolis.Mod
         public ITandemFacilityHost FacilityBridge { get; private set; }
         public TandemEconomyTrafficBridge EconomyBridge { get; private set; }
         public TandemWarfareBridge WarfareBridge { get; private set; }
+        public TandemFullWarfareBridge FullWarfareBridge { get; private set; }
 
         private GameObject _sceneHost;
         private MapBoundsSnapshot _liveBounds;
@@ -177,6 +178,7 @@ namespace Civis.Metropolis.Mod
                 }
                 EconomyBridge = new TandemEconomyTrafficBridge(this);
                 WarfareBridge = new TandemWarfareBridge(this);
+                FullWarfareBridge = new TandemFullWarfareBridge(this);
 
                 Sprite toolIcon = LoadToolbarSprite();
                 NativeBottomToolbar = new NativeCivisBottomToolbar(this);
@@ -301,6 +303,8 @@ namespace Civis.Metropolis.Mod
                 FacilityBridge.InitializeForCity(Controller);
                 EconomyBridge.InitializeForCity(Controller, FacilityBridge.MergedCatalog, FacilityBridge, _loadedTandemState);
                 WarfareBridge.InitializeForCity(Controller, EconomyBridge, FacilityBridge, _loadedTandemState);
+                if (FullWarfareBridge == null) FullWarfareBridge = new TandemFullWarfareBridge(this);
+                FullWarfareBridge.InitializeForCity(Controller, EconomyBridge, FacilityBridge, _loadedTandemState);
             }
 
             if (OverlayRenderer != null)
@@ -488,6 +492,22 @@ namespace Civis.Metropolis.Mod
                 string msg = "Civis CoreSelfCheck: " + _selfCheckReport.SummaryLine;
                 Log(LogPrefix + msg);
                 SGModAPI.Notify(msg, 4f);
+            });
+
+            ui.AddHeader("M4/M5 Full Warfare");
+            ui.AddText("Structures: " + (FullWarfareBridge?.StructureCount ?? 0) +
+                "   Units: " + (FullWarfareBridge?.ArsenalUnitCount ?? 0) +
+                "   Patrols: " + (FullWarfareBridge?.ActivePatrolCount ?? 0) +
+                "   Queued: " + (FullWarfareBridge?.QueuedOrderCount ?? 0));
+            ui.AddToggle("Delegation Hat (auto-manage borders, IADS, fire support)",
+                FullWarfareBridge != null && FullWarfareBridge.DelegationHatEnabled, enabled =>
+                {
+                    FullWarfareBridge?.ToggleDelegationHat();
+                });
+            ui.AddButton("Queue Quick Spam Set (drones, squads, artillery, tanks)", () =>
+            {
+                int count = FullWarfareBridge?.EnqueueQuickSpam() ?? 0;
+                SGModAPI.Notify("Queued " + count + " full-warfare production orders.", 4f);
             });
         }
 
@@ -732,6 +752,7 @@ namespace Civis.Metropolis.Mod
             }
 
             EconomyBridge?.OnTrafficUpdated();
+            FullWarfareBridge?.OnTrafficUpdated();
         }
 
         private void OnRoadNetworkChanged()
@@ -762,6 +783,7 @@ namespace Civis.Metropolis.Mod
             UrbanPlanBridge?.StepDevelopmentPhase(Controller, Controller.DayCount);
             EconomyBridge?.StepDay();
             WarfareBridge?.StepDay();
+            FullWarfareBridge?.StepDay();
 
             OverlayRenderer?.MarkDirty();
             DockedToolbar?.Refresh();
@@ -824,6 +846,12 @@ namespace Civis.Metropolis.Mod
             {
                 WarfareBridge.Dispose();
                 WarfareBridge = null;
+            }
+
+            if (FullWarfareBridge != null)
+            {
+                FullWarfareBridge.Dispose();
+                FullWarfareBridge = null;
             }
 
             if (EconomyBridge != null)

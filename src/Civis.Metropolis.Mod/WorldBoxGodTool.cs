@@ -269,6 +269,7 @@ namespace Civis.Metropolis.Mod
                 }
 
                 mod.WarfareBridge?.RenderFrame();
+                mod.FullWarfareBridge?.RenderFrame();
             }
             catch (Exception ex)
             {

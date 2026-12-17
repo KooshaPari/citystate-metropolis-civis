@@ -75,9 +75,11 @@ $modJson = Join-Path $repoRoot "src\Civis.Metropolis.Mod\mod.json"
 $previewPng = Join-Path $repoRoot "src\Civis.Metropolis.Mod\preview.png"
 $packJson = Join-Path $repoRoot "data\packs\modern-default\pack.json"
 $infraJson = Join-Path $repoRoot "data\packs\modern-default\infrastructure.json"
+$structuresJson = Join-Path $repoRoot "data\packs\modern-default\structures-29.json"
+$arsenalJson = Join-Path $repoRoot "data\packs\modern-default\arsenal-units.json"
 $locEnJson = Join-Path $repoRoot "src\Civis.Metropolis.Mod\Loc\English.json"
 
-foreach ($required in @($modDll, $adapterDll, $coreDll, $modJson, $previewPng, $packJson, $infraJson, $locEnJson)) {
+foreach ($required in @($modDll, $adapterDll, $coreDll, $modJson, $previewPng, $packJson, $infraJson, $structuresJson, $arsenalJson, $locEnJson)) {
     if ([string]::IsNullOrWhiteSpace($required) -or -not (Test-Path $required)) {
         throw "Required deployment artifact missing: '$required'"
     }
@@ -97,6 +99,8 @@ try {
     Copy-Item $adapterDll (Join-Path $stageDir "lib\Civis.Metropolis.CoreAdapter.dll") -Force
     Copy-Item $packJson (Join-Path $stageDir "data\packs\modern-default\pack.json") -Force
     Copy-Item $infraJson (Join-Path $stageDir "data\packs\modern-default\infrastructure.json") -Force
+    Copy-Item $structuresJson (Join-Path $stageDir "data\packs\modern-default\structures-29.json") -Force
+    Copy-Item $arsenalJson (Join-Path $stageDir "data\packs\modern-default\arsenal-units.json") -Force
     Copy-Item $locEnJson (Join-Path $stageDir "Loc\English.json") -Force
 
     # Guard: ensure zero forbidden game/Unity DLLs were staged
