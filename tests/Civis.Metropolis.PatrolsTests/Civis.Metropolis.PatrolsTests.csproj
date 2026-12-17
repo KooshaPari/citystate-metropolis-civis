@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>Civis.Metropolis.PatrolsTests</AssemblyName>
+    <RootNamespace>Civis.Metropolis.PatrolsTests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Civis.Metropolis.CoreAdapter\Civis.Metropolis.CoreAdapter.csproj" />
+  </ItemGroup>
+</Project>
