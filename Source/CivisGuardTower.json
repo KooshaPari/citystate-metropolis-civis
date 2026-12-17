@@ -1,0 +1,18 @@
+{
+  "name": "civis_guard_tower",
+  "category": "prop",
+  "values": [
+    {
+      "key": "mesh",
+      "value": "civis_guard_tower.fbx"
+    },
+    {
+      "key": "size",
+      "value": "6"
+    },
+    {
+      "key": "placeable",
+      "value": "true"
+    }
+  ]
+}

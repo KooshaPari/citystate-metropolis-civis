@@ -26,7 +26,7 @@ namespace Civis.Metropolis.Mod
     /// </summary>
     public sealed class CivisMetropolisMod : SGCodeMod
     {
-        public const string ModVersion = "0.4.0";
+        public const string ModVersion = "0.5.0";
         private const string LogPrefix = "[CivisMetropolis] ";
 
         public static CivisMetropolisMod Instance { get; private set; }
@@ -140,6 +140,8 @@ namespace Civis.Metropolis.Mod
             // Install fail-soft Harmony sovereign territory build gating & native toolbar/parcel patches
             TerritoryBuildGateShim.Install(this);
             NativeToolbarAndParcelShim.Install(this);
+
+            CivisAssetMeshRegistry.VerifyAtBoot(this);
 
             // Register rebindable hotkeys (avoiding F7 Mod Console and F8)
             OverlayKey = SGModAPI.RegisterKey(this, "civis_overlay_toggle", "Civis: Toggle Territory Overlay", KeyCode.F9);

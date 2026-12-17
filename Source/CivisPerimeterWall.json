@@ -1,0 +1,18 @@
+{
+  "name": "civis_perimeter_wall",
+  "category": "prop",
+  "values": [
+    {
+      "key": "mesh",
+      "value": "civis_perimeter_wall.fbx"
+    },
+    {
+      "key": "size",
+      "value": "4"
+    },
+    {
+      "key": "placeable",
+      "value": "true"
+    }
+  ]
+}

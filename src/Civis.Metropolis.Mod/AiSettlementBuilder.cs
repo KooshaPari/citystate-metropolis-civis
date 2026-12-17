@@ -54,6 +54,7 @@ namespace Civis.Metropolis.Mod
         private readonly List<LotUnit> _spawnedDetachedLots = new List<LotUnit>();
         private readonly List<object> _vpigPropOwnerKeys = new List<object>();
         private readonly HashSet<string> _spawnedBuildingKeys = new HashSet<string>();
+        private CivisAssetMeshRegistry _assetRegistry;
 
         private GameObject _buildingsRoot;
         private byte _roadStyle12;
@@ -97,6 +98,11 @@ namespace Civis.Metropolis.Mod
 
                 DiscoverBuildingSets();
                 DiscoverStructuralProps();
+                if (_assetRegistry == null)
+                {
+                    _assetRegistry = new CivisAssetMeshRegistry(_mod);
+                    _assetRegistry.LoadAll();
+                }
 
                 if (Assets._ != null && Assets._.Fences_FenceTool != null)
                 {
@@ -176,6 +182,11 @@ namespace Civis.Metropolis.Mod
             _disposed = true;
             _orderQueue.Clear();
             _spawnedBuildingKeys.Clear();
+            if (_assetRegistry != null)
+            {
+                _assetRegistry.Dispose();
+                _assetRegistry = null;
+            }
 
             for (int i = 0; i < _vpigPropOwnerKeys.Count; i++)
             {
@@ -856,7 +867,23 @@ namespace Civis.Metropolis.Mod
                     object ownerKey = new object();
                     try
                     {
-                        VPIGPropManager.Register(ownerKey, propDef.prefab, trs, Mathf.Clamp(propDef.propSize, 0, 6));
+                        GameObject prefab = propDef.prefab;
+                        string propName;
+                        _propNames.TryGetValue(propIdx, out propName);
+                        Mesh cleanRoomMesh = _assetRegistry == null
+                            ? null
+                            : _assetRegistry.GetFortificationMesh(propName);
+                        if (cleanRoomMesh != null)
+                        {
+                            prefab = new GameObject("Civis_Fortification_" + propName);
+                            prefab.AddComponent<MeshFilter>().sharedMesh = cleanRoomMesh;
+                            prefab.AddComponent<MeshRenderer>().sharedMaterial = _assetRegistry.GetMaterial(false);
+                        }
+                        VPIGPropManager.Register(ownerKey, prefab, trs, Mathf.Clamp(propDef.propSize, 0, 6));
+                        if (cleanRoomMesh != null)
+                        {
+                            UnityEngine.Object.Destroy(prefab);
+                        }
                         _vpigPropOwnerKeys.Add(ownerKey);
                         anyVpigProp = true;
                         propsAdded++;
