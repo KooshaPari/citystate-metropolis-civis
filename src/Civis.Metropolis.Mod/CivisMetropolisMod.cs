@@ -26,7 +26,7 @@ namespace Civis.Metropolis.Mod
     /// </summary>
     public sealed class CivisMetropolisMod : SGCodeMod
     {
-        public const string ModVersion = "0.6.0";
+        public const string ModVersion = "0.6.1";
         private const string LogPrefix = "[CivisMetropolis] ";
 
         public static CivisMetropolisMod Instance { get; private set; }
