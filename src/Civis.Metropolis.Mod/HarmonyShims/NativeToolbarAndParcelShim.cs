@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
+using UnityEngine;
 
 namespace Civis.Metropolis.Mod.HarmonyShims
 {
@@ -8,12 +10,28 @@ namespace Civis.Metropolis.Mod.HarmonyShims
     /// Fail-soft Harmony patches for:
     /// 1. Native bottom toolbar integration (ToolManager.SwitchTool, DisableAllButtonGroups, CloseTools).
     /// 2. Custom military/logistics ServiceType.None40..None49 BuildingSets mapping (Assets.GetBuildingSets).
+    /// 3. Civis-controlled military upkeep (LotData.GetServiceCost) and native parcel placement stamping
+    ///    (LotTool.BuildLot / BuildDefinitive), plus a reflection facade for battalion orders.
     /// </summary>
     public static class NativeToolbarAndParcelShim
     {
         public const int FirstCivisServiceSlot = (int)ServiceType.None40;
         public const int LastCivisServiceSlot = (int)ServiceType.None49;
         public const string CivisToolButtonId = "Civis";
+
+        /// <summary>Service slot currently armed for native military parcel placement.</summary>
+        private static ServiceType _activeParcelSlot = ServiceType.None;
+
+        public static ServiceType ActiveMilitaryParcelSlot
+        {
+            get { return _activeParcelSlot; }
+            set { _activeParcelSlot = IsCivisServiceSlot(value) ? value : ServiceType.None; }
+        }
+
+        public static bool HasActiveMilitaryParcel
+        {
+            get { return IsCivisServiceSlot(_activeParcelSlot); }
+        }
 
         private const string HarmonyId = "kooshapari.civismetropolis.nativetoolbar";
 
@@ -101,9 +119,51 @@ namespace Civis.Metropolis.Mod.HarmonyShims
                     failed++;
                 }
 
+                // P0-4: Civis owns military upkeep; native cost is suppressed for reserved slots.
+                if (PatchMethodByName(
+                    typeof(LotData),
+                    "GetServiceCost",
+                    prefix: nameof(GetServiceCost_Prefix),
+                    postfix: null))
+                {
+                    patched++;
+                }
+                else
+                {
+                    failed++;
+                }
+
+                // P0-4: stamp the armed service onto the live LotTool preview before native commit
+                // so OnLotBuilt / GetBuildingSets_Prefix / civis-parcels.json / Census all observe it.
+                if (PatchMethodByName(
+                    typeof(LotTool),
+                    "BuildLot",
+                    prefix: nameof(BuildLot_Prefix),
+                    postfix: null))
+                {
+                    patched++;
+                }
+                else
+                {
+                    failed++;
+                }
+
+                if (PatchMethodByName(
+                    typeof(LotTool),
+                    "BuildDefinitive",
+                    prefix: nameof(BuildDefinitive_Prefix),
+                    postfix: null))
+                {
+                    patched++;
+                }
+                else
+                {
+                    failed++;
+                }
+
                 StatusSummary = failed == 0
-                    ? ("HEALTHY (" + patched + "/4 patches)")
-                    : ("DEGRADED (" + patched + "/4 patches)");
+                    ? ("HEALTHY (" + patched + "/" + (patched + failed) + " patches)")
+                    : ("DEGRADED (" + patched + "/" + (patched + failed) + " patches)");
                 _mod?.Log("[CivisMetropolis] NativeToolbarAndParcelShim: " + StatusSummary);
             }
             catch (Exception ex)
@@ -123,6 +183,43 @@ namespace Civis.Metropolis.Mod.HarmonyShims
             try
             {
                 MethodInfo target = AccessTools.Method(targetType, methodName, paramTypes);
+                if (target == null)
+                {
+                    return false;
+                }
+
+                HarmonyMethod pre = !string.IsNullOrEmpty(prefix)
+                    ? new HarmonyMethod(typeof(NativeToolbarAndParcelShim), prefix)
+                    : null;
+                HarmonyMethod post = !string.IsNullOrEmpty(postfix)
+                    ? new HarmonyMethod(typeof(NativeToolbarAndParcelShim), postfix)
+                    : null;
+
+                _harmony.Patch(target, prefix: pre, postfix: post);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>Fails soft when the native overload signature differs between game versions.</summary>
+        private static bool PatchMethodByName(Type targetType, string methodName, string prefix, string postfix)
+        {
+            try
+            {
+                MethodInfo target = null;
+                foreach (MethodInfo candidate in targetType.GetMethods(
+                    BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
+                {
+                    if (string.Equals(candidate.Name, methodName, StringComparison.Ordinal))
+                    {
+                        target = candidate;
+                        break;
+                    }
+                }
+
                 if (target == null)
                 {
                     return false;
@@ -272,6 +369,287 @@ namespace Civis.Metropolis.Mod.HarmonyShims
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// Civis military parcels (None40..None49) report zero native service cost. Upkeep is
+        /// charged deterministically by MaterialEconomyEngine / CivisLedger instead.
+        /// </summary>
+        private static bool GetServiceCost_Prefix(LotData __instance, ref int __result)
+        {
+            if (__instance == null)
+            {
+                return true;
+            }
+
+            try
+            {
+                if (IsCivisServiceSlot((ServiceType)__instance.service))
+                {
+                    __result = 0;
+                    return false;
+                }
+            }
+            catch
+            {
+                // Fail-soft: defer to the native cost calculation.
+            }
+
+            return true;
+        }
+
+        private static void BuildLot_Prefix(LotTool __instance)
+        {
+            StampActiveParcelService(FindLotTool(__instance));
+        }
+
+        private static void BuildDefinitive_Prefix(LotTool __instance)
+        {
+            StampActiveParcelService(FindLotTool(__instance));
+        }
+
+        private static LotTool FindLotTool(LotTool fallback)
+        {
+            if (fallback != null)
+            {
+                return fallback;
+            }
+
+            try
+            {
+                if (ToolManager._ != null)
+                {
+                    foreach (FieldInfo f in typeof(ToolManager).GetFields(
+                        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+                    {
+                        if (f.FieldType == typeof(LotTool))
+                        {
+                            return f.GetValue(ToolManager._) as LotTool;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Fail-soft
+            }
+
+            return null;
+        }
+
+        private static void StampActiveParcelService(LotTool tool)
+        {
+            if (!HasActiveMilitaryParcel || tool == null)
+            {
+                return;
+            }
+
+            string[] candidateNames = { "lotUnitPreview", "_lotUnitPreview", "lotPreview", "_lotPreview", "previewLot" };
+            foreach (string name in candidateNames)
+            {
+                try
+                {
+                    FieldInfo field = AccessTools.Field(typeof(LotTool), name);
+                    if (field == null)
+                    {
+                        continue;
+                    }
+
+                    LotUnit preview = field.GetValue(tool) as LotUnit;
+                    if (preview != null && preview.data != null)
+                    {
+                        preview.data.service = (byte)_activeParcelSlot;
+                        return;
+                    }
+                }
+                catch
+                {
+                    // Try the next candidate field name.
+                }
+            }
+        }
+
+        /// <summary>
+        /// Arms a reserved service slot for native placement and immediately stamps any live
+        /// LotTool preview. Call from the Civis parcel selector before entering native zoning.
+        /// </summary>
+        public static void SetActiveMilitaryParcelSlot(ServiceType slot)
+        {
+            ActiveMilitaryParcelSlot = slot;
+            StampActiveParcelService(FindLotTool(null));
+        }
+
+        public static void ClearActiveMilitaryParcelSlot()
+        {
+            ActiveMilitaryParcelSlot = ServiceType.None;
+        }
+
+        /// <summary>
+        /// Reflection facade for battalion move / attack-move orders. Avoids hardcoding native
+        /// command enum members; returns the number of orders successfully submitted.
+        /// </summary>
+        public static int IssueBattalionOrders(IList<uint> unitIds, float destinationX, float destinationZ, bool attackMove)
+        {
+            int issued = 0;
+            if (unitIds == null || unitIds.Count == 0)
+            {
+                return 0;
+            }
+
+            try
+            {
+                object battlefield = GetProperty(_mod?.WarfareBridge, "Battlefield");
+                if (battlefield == null)
+                {
+                    return 0;
+                }
+
+                MethodInfo submit = null;
+                foreach (MethodInfo method in battlefield.GetType().GetMethods(
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+                {
+                    foreach (ParameterInfo parameter in method.GetParameters())
+                    {
+                        if (string.Equals(parameter.ParameterType.Name, "BattalionOrderRequest", StringComparison.Ordinal))
+                        {
+                            submit = method;
+                            break;
+                        }
+                    }
+
+                    if (submit != null)
+                    {
+                        break;
+                    }
+                }
+
+                if (submit == null)
+                {
+                    return 0;
+                }
+
+                Type requestType = null;
+                foreach (ParameterInfo parameter in submit.GetParameters())
+                {
+                    if (string.Equals(parameter.ParameterType.Name, "BattalionOrderRequest", StringComparison.Ordinal))
+                    {
+                        requestType = parameter.ParameterType;
+                        break;
+                    }
+                }
+
+                if (requestType == null)
+                {
+                    return 0;
+                }
+
+                object authority = ParseEnumMember(requestType.Assembly, "InputAuthorityTier", "PlayerDirect")
+                    ?? ParseEnumMember(requestType.Assembly, "InputAuthorityTier", "Player");
+
+                foreach (uint unitId in unitIds)
+                {
+                    object request = Activator.CreateInstance(requestType);
+                    SetProperty(request, "UnitId", unitId);
+                    SetProperty(request, "TargetConfirmedHostile", attackMove);
+                    if (authority != null)
+                    {
+                        SetProperty(request, "IssuerTier", authority);
+                    }
+
+                    object landCommand = GetProperty(request, "LandCommand");
+                    if (landCommand != null)
+                    {
+                        int tx = Mathf.RoundToInt(destinationX);
+                        int ty = Mathf.RoundToInt(destinationZ);
+                        if (!SetProperty(landCommand, "TargetX", tx)
+                            && !SetProperty(landCommand, "DestinationX", tx))
+                        {
+                            SetProperty(landCommand, "X", tx);
+                        }
+
+                        if (!SetProperty(landCommand, "TargetY", ty)
+                            && !SetProperty(landCommand, "DestinationY", ty))
+                        {
+                            SetProperty(landCommand, "Y", ty);
+                        }
+
+                        SetProperty(landCommand, "AttackMove", attackMove);
+                    }
+
+                    submit.Invoke(battlefield, new[] { request });
+                    issued++;
+                }
+            }
+            catch (Exception ex)
+            {
+                _mod?.LogWarning("[CivisMetropolis] IssueBattalionOrders: " + ex.Message);
+            }
+
+            return issued;
+        }
+
+        private static object GetProperty(object target, string name)
+        {
+            if (target == null)
+            {
+                return null;
+            }
+
+            try
+            {
+                PropertyInfo property = target.GetType().GetProperty(
+                    name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.IgnoreCase);
+                return property == null ? null : property.GetValue(target, null);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static bool SetProperty(object target, string name, object value)
+        {
+            if (target == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                PropertyInfo property = target.GetType().GetProperty(
+                    name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.IgnoreCase);
+                if (property == null || !property.CanWrite)
+                {
+                    return false;
+                }
+
+                property.SetValue(target, Convert.ChangeType(value, property.PropertyType), null);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static object ParseEnumMember(Assembly assembly, string enumName, string memberName)
+        {
+            try
+            {
+                foreach (Type type in assembly.GetTypes())
+                {
+                    if (string.Equals(type.Name, enumName, StringComparison.Ordinal) && type.IsEnum)
+                    {
+                        return Enum.Parse(type, memberName, true);
+                    }
+                }
+            }
+            catch
+            {
+                // Fail-soft
+            }
+
+            return null;
         }
     }
 }

@@ -100,6 +100,12 @@ namespace Civis.Metropolis.Mod
                 return;
             }
 
+            // P0-3: the native bottom toolbar owns the Civis surface. Never open a duplicate dock.
+            if (_mod?.NativeBottomToolbar?.IsInstalled == true)
+            {
+                return;
+            }
+
             if (open && _strip == null)
             {
                 BuildStrip();

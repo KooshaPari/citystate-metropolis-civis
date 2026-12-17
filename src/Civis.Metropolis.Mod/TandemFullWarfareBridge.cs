@@ -124,8 +124,7 @@ namespace Civis.Metropolis.Mod
             SeedAmbientPatrols(controller);
             SeedDefensiveSites(controller);
             PrepareRenderResources();
-            _assetRegistry = new CivisAssetMeshRegistry(_mod);
-            _assetRegistry.LoadAll();
+            _assetRegistry = CivisAssetMeshRegistry.AcquireShared(_mod);
             _renderBuckets = new PatrolRenderBuckets(_assetRegistry);
 
             _mod.Log(LogPrefix + "Full Warfare initialized: " + ActivePatrolCount +
@@ -206,7 +205,7 @@ namespace Civis.Metropolis.Mod
                 var rot = Quaternion.Euler(0f, t.YawRad * Mathf.Rad2Deg, t.BankRad * Mathf.Rad2Deg);
                 var matrix = Matrix4x4.TRS(pos, rot, Vector3.one);
                 _matrices[i] = matrix;
-                _renderBuckets.Add(t.EntityKind, matrix);
+                _renderBuckets.Add(t);
             }
 
             var rp = new RenderParams(_patrolMaterial)
@@ -304,7 +303,7 @@ namespace Civis.Metropolis.Mod
             _production = null;
             if (_assetRegistry != null)
             {
-                _assetRegistry.Dispose();
+                _assetRegistry.Release();
                 _assetRegistry = null;
             }
 

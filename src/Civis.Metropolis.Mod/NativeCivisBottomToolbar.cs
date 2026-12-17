@@ -2,9 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using Civis.Metropolis.CoreAdapter;
 using Civis.Metropolis.CoreAdapter.Economy;
+using Civis.Metropolis.CoreAdapter.Warfare;
 using Civis.Metropolis.Mod.HarmonyShims;
 using TMPro;
 using UnityEngine;
@@ -95,6 +97,14 @@ namespace Civis.Metropolis.Mod
 
         private GameObject _bottomButtonGo;
         private GameObject _civisSubBarGo;
+        private GameObject _tabParcelsGo;
+        private GameObject _tabForcesGo;
+        private GameObject _tabGodGo;
+        private GameObject _parcelsPageGo;
+        private GameObject _forcesPageGo;
+        private GameObject _godPageGo;
+        private Button _selectedTabButton;
+        private GameObject _templateButtonGo;
         private GameObject _censusCardGo;
         private TextMeshProUGUI _censusCardTitle;
         private TextMeshProUGUI _censusCardBody;
@@ -126,6 +136,14 @@ namespace Civis.Metropolis.Mod
                 if (ToolManager._ == null || ToolManager._.bottom_R == null || ToolManager._.bottomRight == null)
                 {
                     return false;
+                }
+
+                // Zero duplicate toolbars: the native bottom toolbar fully owns the Civis surface.
+                if (_mod.DockedToolbar != null)
+                {
+                    _mod.DockedToolbar.Dispose();
+                    _mod.SetToolbarSurface(null);
+                    _mod.Log("[CivisMetropolis] DockedCivisToolbarUI retired; native bottom toolbar owns the Civis surface.");
                 }
 
                 InstallBottomBarButton(iconSprite);
@@ -430,6 +448,13 @@ namespace Civis.Metropolis.Mod
                     continue;
                 }
 
+                // Remember a real native button as the prefab for the Civis sub-bar buttons.
+                // Cloning it preserves native Image/Button transitions and the native TMP_FontAsset.
+                if (_templateButtonGo == null && child.GetComponentInChildren<TextMeshProUGUI>(true) != null)
+                {
+                    _templateButtonGo = child.gameObject;
+                }
+
                 if (rt.anchoredPosition.x > maxX)
                 {
                     maxX = rt.anchoredPosition.x;
@@ -508,66 +533,191 @@ namespace Civis.Metropolis.Mod
         private void InstallBottomRightSubBar()
         {
             RectTransform bottomRight = ToolManager._.bottomRight;
-            _civisSubBarGo = new GameObject("civisParent", typeof(RectTransform), typeof(HorizontalLayoutGroup));
+            _civisSubBarGo = new GameObject("civisParent", typeof(RectTransform), typeof(VerticalLayoutGroup));
             _civisSubBarGo.transform.SetParent(bottomRight, false);
 
             RectTransform rt = _civisSubBarGo.GetComponent<RectTransform>();
             rt.anchorMin = new Vector2(0f, 0f);
             rt.anchorMax = new Vector2(1f, 1f);
-            rt.offsetMin = new Vector2(16f, 12f);
-            rt.offsetMax = new Vector2(-16f, -12f);
+            rt.offsetMin = new Vector2(12f, 8f);
+            rt.offsetMax = new Vector2(-12f, -8f);
 
-            HorizontalLayoutGroup layout = _civisSubBarGo.GetComponent<HorizontalLayoutGroup>();
-            layout.spacing = 6f;
-            layout.childAlignment = TextAnchor.MiddleLeft;
+            VerticalLayoutGroup layout = _civisSubBarGo.GetComponent<VerticalLayoutGroup>();
+            layout.spacing = 4f;
+            layout.childAlignment = TextAnchor.UpperLeft;
             layout.childControlWidth = false;
             layout.childControlHeight = false;
             layout.childForceExpandWidth = false;
             layout.childForceExpandHeight = false;
 
-            // 10 Core Military & Logistics Parcel buttons
+            GameObject tabRow = AddLayoutRow(_civisSubBarGo.transform, "CivisTabs", 30f);
+            _tabParcelsGo = AddClonedButton(tabRow.transform, "CivisTab_Parcels", "Parcels", 78f, () => SelectTab(0));
+            _tabForcesGo = AddClonedButton(tabRow.transform, "CivisTab_Forces", "Forces", 72f, () => SelectTab(1));
+            _tabGodGo = AddClonedButton(tabRow.transform, "CivisTab_God", "God/Map", 92f, () => SelectTab(2));
+
+            // Parcels page: 10 military/logistics parcels in two compact rows inside one tab container.
+            _parcelsPageGo = new GameObject("CivisPage_Parcels", typeof(RectTransform), typeof(VerticalLayoutGroup));
+            _parcelsPageGo.transform.SetParent(_civisSubBarGo.transform, false);
+            RectTransform parcelsRt = _parcelsPageGo.GetComponent<RectTransform>();
+            parcelsRt.sizeDelta = new Vector2(0f, 64f);
+            VerticalLayoutGroup parcelsLayout = _parcelsPageGo.GetComponent<VerticalLayoutGroup>();
+            parcelsLayout.spacing = 4f;
+            parcelsLayout.childAlignment = TextAnchor.UpperLeft;
+            parcelsLayout.childControlWidth = false;
+            parcelsLayout.childControlHeight = false;
+            parcelsLayout.childForceExpandWidth = false;
+            parcelsLayout.childForceExpandHeight = false;
+
+            GameObject parcelRow1 = AddLayoutRow(_parcelsPageGo.transform, "CivisPage_Parcels_Row1", 30f);
+            GameObject parcelRow2 = AddLayoutRow(_parcelsPageGo.transform, "CivisPage_Parcels_Row2", 30f);
             for (int i = 0; i < MilitaryParcels.Length; i++)
             {
                 MilitaryParcelDef def = MilitaryParcels[i];
-                AddSubBarButton(_civisSubBarGo.transform, def.ShortLabel, 74f, () => SelectMilitaryParcelTool(def));
+                Transform parent = i < 5 ? parcelRow1.transform : parcelRow2.transform;
+                AddClonedButton(parent, "CivisBtn_" + def.ShortLabel, def.ShortLabel, 66f, () => SelectMilitaryParcelTool(def));
             }
 
-            // Territory & Geopolitics shortcuts
-            AddSubBarButton(_civisSubBarGo.transform, "Overlay", 72f, () => _mod.ToggleTerritoryOverlay());
-            AddSubBarButton(_civisSubBarGo.transform, "Diplomacy", 86f, () => _mod.ToggleDiplomacyDrawer());
-            AddSubBarButton(_civisSubBarGo.transform, "Sandbox", 76f, () => _mod.ToggleCivisTool());
+            // Forces page: production controls.
+            _forcesPageGo = AddLayoutRow(_civisSubBarGo.transform, "CivisPage_Forces", 30f);
+            AddClonedButton(_forcesPageGo.transform, "CivisBtn_Unit", "IFV", 62f, () => QueueForcesUnit(CombinedArmsUnitRole.IFV));
+            AddClonedButton(_forcesPageGo.transform, "CivisBtn_Tank", "MBT", 62f, () => QueueForcesUnit(CombinedArmsUnitRole.MBT));
+            AddClonedButton(_forcesPageGo.transform, "CivisBtn_Arty", "Arty", 62f, () => QueueForcesUnit(CombinedArmsUnitRole.Artillery));
+            AddClonedButton(_forcesPageGo.transform, "CivisBtn_Uav", "UAV", 62f, () => QueueForcesUnit(CombinedArmsUnitRole.ReconUav));
+            AddClonedButton(_forcesPageGo.transform, "CivisBtn_Spam", "UnitSpam", 86f, QueueForcesSpam);
+            AddClonedButton(_forcesPageGo.transform, "CivisBtn_Rally", "Rally", 62f,
+                () => { if (_mod.GodTool != null) { _mod.GodTool.Mode = CivisMapToolMode.CommandTroops; SGModAPI.OpenTool(_mod.GodTool); } });
+            AddClonedButton(_forcesPageGo.transform, "CivisBtn_Order", "Order:Army", 78f,
+                () => SGModAPI.Notify("Command mode: LMB/box select, RMB move, A+RMB attack-move.", 3f));
 
+            // God/Map page: territory overlay and sandbox shortcuts.
+            _godPageGo = AddLayoutRow(_civisSubBarGo.transform, "CivisPage_God", 30f);
+            AddClonedButton(_godPageGo.transform, "CivisBtn_Overlay", "Overlay", 72f, () => _mod.ToggleTerritoryOverlay());
+            AddClonedButton(_godPageGo.transform, "CivisBtn_Diplomacy", "Diplomacy", 86f, () => _mod.ToggleDiplomacyDrawer());
+            AddClonedButton(_godPageGo.transform, "CivisBtn_Sandbox", "Sandbox", 76f, () => _mod.ToggleCivisTool());
+            AddClonedButton(_godPageGo.transform, "CivisBtn_Inspect", "Inspect", 70f, () => SetGodToolMode(CivisMapToolMode.Inspect));
+            AddClonedButton(_godPageGo.transform, "CivisBtn_Paint", "Paint", 64f, () => SetGodToolMode(CivisMapToolMode.PaintTile));
+
+            SelectTab(0);
             _civisSubBarGo.SetActive(false);
         }
 
-        private static void AddSubBarButton(Transform parent, string label, float width, Action onClick)
+        private static GameObject AddLayoutRow(Transform parent, string name, float height)
         {
-            var go = new GameObject("CivisBtn_" + label, typeof(RectTransform), typeof(Image), typeof(Button));
+            var row = new GameObject(name, typeof(RectTransform), typeof(HorizontalLayoutGroup));
+            row.transform.SetParent(parent, false);
+            RectTransform rt = row.GetComponent<RectTransform>();
+            rt.sizeDelta = new Vector2(0f, height);
+            HorizontalLayoutGroup layout = row.GetComponent<HorizontalLayoutGroup>();
+            layout.spacing = 4f;
+            layout.childAlignment = TextAnchor.MiddleLeft;
+            layout.childControlWidth = false;
+            layout.childControlHeight = false;
+            layout.childForceExpandWidth = false;
+            layout.childForceExpandHeight = false;
+            return row;
+        }
+
+        private GameObject AddClonedButton(Transform parent, string name, string label, float width, Action onClick)
+        {
+            GameObject go = _templateButtonGo != null
+                ? UnityEngine.Object.Instantiate(_templateButtonGo, parent)
+                : new GameObject(name, typeof(RectTransform), typeof(Image), typeof(Button));
             go.transform.SetParent(parent, false);
-
+            go.name = name;
+            go.SetActive(true);
             RectTransform rt = go.GetComponent<RectTransform>();
-            rt.sizeDelta = new Vector2(width, 36f);
-
-            Image bg = go.GetComponent<Image>();
-            bg.color = new Color(0.14f, 0.20f, 0.29f, 0.94f);
+            rt.sizeDelta = new Vector2(width, 28f);
+            rt.anchoredPosition = Vector2.zero;
 
             Button btn = go.GetComponent<Button>();
-            btn.targetGraphic = bg;
+            if (btn == null)
+            {
+                btn = go.AddComponent<Button>();
+            }
+            btn.onClick.RemoveAllListeners();
             btn.onClick.AddListener(() => onClick?.Invoke());
 
-            var txtGo = new GameObject("Label", typeof(RectTransform), typeof(TextMeshProUGUI));
-            txtGo.transform.SetParent(go.transform, false);
-            RectTransform trt = txtGo.GetComponent<RectTransform>();
-            trt.anchorMin = Vector2.zero;
-            trt.anchorMax = Vector2.one;
-            trt.offsetMin = Vector2.zero;
-            trt.offsetMax = Vector2.zero;
-
-            TextMeshProUGUI tmp = txtGo.GetComponent<TextMeshProUGUI>();
+            TextMeshProUGUI tmp = go.GetComponentInChildren<TextMeshProUGUI>(true);
+            if (tmp == null)
+            {
+                var txtGo = new GameObject("Label", typeof(RectTransform), typeof(TextMeshProUGUI));
+                txtGo.transform.SetParent(go.transform, false);
+                RectTransform trt = txtGo.GetComponent<RectTransform>();
+                trt.anchorMin = Vector2.zero;
+                trt.anchorMax = Vector2.one;
+                trt.offsetMin = Vector2.zero;
+                trt.offsetMax = Vector2.zero;
+                tmp = txtGo.GetComponent<TextMeshProUGUI>();
+            }
             tmp.text = label;
-            tmp.fontSize = 13f;
+            tmp.fontSize = 12f;
             tmp.alignment = TextAlignmentOptions.Center;
-            tmp.color = Color.white;
+            // Keep the native TMP_FontAsset inherited from the cloned button.
+            return go;
+        }
+
+        private void SelectTab(int index)
+        {
+            if (_parcelsPageGo != null) _parcelsPageGo.SetActive(index == 0);
+            if (_forcesPageGo != null) _forcesPageGo.SetActive(index == 1);
+            if (_godPageGo != null) _godPageGo.SetActive(index == 2);
+
+            Button selected = index == 0 ? _tabParcelsGo?.GetComponent<Button>()
+                : index == 1 ? _tabForcesGo?.GetComponent<Button>()
+                : _tabGodGo?.GetComponent<Button>();
+            if (_selectedTabButton != null && SGModUIResources._ != null)
+            {
+                SGModUIResources._.SetButtonColors(_selectedTabButton, false);
+            }
+            _selectedTabButton = selected;
+            if (selected != null && SGModUIResources._ != null)
+            {
+                SGModUIResources._.SetButtonColors(selected, true);
+            }
+        }
+
+        private void QueueForcesUnit(CombinedArmsUnitRole role)
+        {
+            if (_mod.FullWarfareBridge == null)
+            {
+                SGModAPI.Notify("Full Warfare production not ready.", 3f);
+                return;
+            }
+
+            _mod.FullWarfareBridge.EnqueueQuickSpam(CombinedArmsRoleToUnitId(role), repeat: true);
+        }
+
+        private void QueueForcesSpam()
+        {
+            if (_mod.FullWarfareBridge == null)
+            {
+                SGModAPI.Notify("Full Warfare production not ready.", 3f);
+                return;
+            }
+
+            int count = _mod.FullWarfareBridge.EnqueueQuickSpam();
+            SGModAPI.Notify("Queued " + count + " unit batches from CivisLedger stock.", 3f);
+        }
+
+        private void SetGodToolMode(CivisMapToolMode mode)
+        {
+            if (_mod.GodTool == null)
+            {
+                return;
+            }
+
+            _mod.GodTool.Mode = mode;
+            SGModAPI.OpenTool(_mod.GodTool);
+        }
+
+        private static string CombinedArmsRoleToUnitId(CombinedArmsUnitRole role)
+        {
+            switch (role)
+            {
+                case CombinedArmsUnitRole.MBT: return "main_battle_tank";
+                case CombinedArmsUnitRole.Artillery: return "spg_howitzer_155mm";
+                default: return "rifle_squad";
+            }
         }
 
         private void SelectMilitaryParcelTool(MilitaryParcelDef def)
