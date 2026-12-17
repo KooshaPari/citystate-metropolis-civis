@@ -1,0 +1,115 @@
+{
+  "schemaVersion": 1,
+  "overridePackId": "cold-war-1985",
+  "displayName": "Civis Cold War 1985 Combined Arms",
+  "disabledUnitIds": [
+    "uav.kestrel_isr",
+    "uav.talon_ucav"
+  ],
+  "units": [
+    {
+      "id": "mbt.vanguard_mk4",
+      "name": "Centurion-85 Main Battle Tank",
+      "category": "armor",
+      "domain": "land",
+      "eraTag": "cold_war_1985",
+      "maxHealth": 900,
+      "firepower": 780,
+      "rangeMeters": 2400,
+      "speedKph": 60,
+      "upkeepMinor": 34000,
+      "supplyConsumption": 13
+    },
+    {
+      "id": "ifv.lynx_30",
+      "name": "Valkyrie-85 Mechanized IFV",
+      "category": "ifv",
+      "domain": "land",
+      "eraTag": "cold_war_1985",
+      "maxHealth": 540,
+      "firepower": 390,
+      "rangeMeters": 1650,
+      "speedKph": 68,
+      "upkeepMinor": 21000,
+      "supplyConsumption": 9
+    },
+    {
+      "id": "sam.aegis_lr",
+      "name": "Volga-85 Long-Range SAM Battery",
+      "category": "sam_radar",
+      "domain": "land",
+      "eraTag": "cold_war_1985",
+      "maxHealth": 380,
+      "firepower": 740,
+      "rangeMeters": 9800,
+      "speedKph": 44,
+      "upkeepMinor": 41000,
+      "supplyConsumption": 14
+    },
+    {
+      "id": "arty.tempest_85_rocket",
+      "name": "Tempest-85 Rocket Artillery Battalion",
+      "category": "artillery",
+      "domain": "land",
+      "eraTag": "cold_war_1985",
+      "maxHealth": 360,
+      "firepower": 1020,
+      "rangeMeters": 10500,
+      "speedKph": 66,
+      "upkeepMinor": 43000,
+      "supplyConsumption": 20
+    },
+    {
+      "id": "air.falcon_85_recon",
+      "name": "Falcon-85 High-Altitude Recon Jet",
+      "category": "uav_air",
+      "domain": "air",
+      "eraTag": "cold_war_1985",
+      "maxHealth": 260,
+      "firepower": 90,
+      "rangeMeters": 9200,
+      "speedKph": 980,
+      "upkeepMinor": 32000,
+      "supplyConsumption": 12
+    },
+    {
+      "id": "air.sabre_85_strike",
+      "name": "Sabre-85 Tactical Strike Wing",
+      "category": "uav_air",
+      "domain": "air",
+      "eraTag": "cold_war_1985",
+      "maxHealth": 340,
+      "firepower": 810,
+      "rangeMeters": 7400,
+      "speedKph": 860,
+      "upkeepMinor": 48000,
+      "supplyConsumption": 17
+    }
+  ],
+  "polityArchetypes": [
+    {
+      "id": "polity.civic_league",
+      "name": "Western Civic Accord",
+      "defaultPosture": "defensive",
+      "aggressionBp": 2400,
+      "tradeBiasBp": 6900,
+      "colorHex": "#1E4E8C"
+    },
+    {
+      "id": "polity.industrial_syndicate",
+      "name": "Northern Heavy-Industry Bloc",
+      "defaultPosture": "defensive",
+      "aggressionBp": 3800,
+      "tradeBiasBp": 4800,
+      "colorHex": "#7B2D26"
+    },
+    {
+      "id": "polity.nonaligned_pact",
+      "name": "Non-Aligned Transit Pact",
+      "defaultPosture": "neutral",
+      "aggressionBp": 1600,
+      "tradeBiasBp": 7400,
+      "colorHex": "#2F855A"
+    }
+  ]
+}
