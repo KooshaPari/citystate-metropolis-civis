@@ -210,9 +210,11 @@ namespace Civis.Metropolis.Mod
                 prefab.AddComponent<MeshRenderer>().sharedMaterial = _assetRegistry.GetMaterial(false);
                 object ownerKey = new object();
                 VPIGPropManager.Register(ownerKey, prefab, matrix, 4);
-                UnityEngine.Object.Destroy(prefab);
                 _vpigPropOwnerKeys.Add(ownerKey);
                 VPIGPropManager.Flush();
+                // VPIGPropManager consumes the prefab on Flush; destroying it before
+                // Flush left registered props pointing at a destroyed GameObject.
+                UnityEngine.Object.Destroy(prefab);
             }
             catch (Exception ex)
             {

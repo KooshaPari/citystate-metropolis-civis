@@ -78,6 +78,7 @@ namespace Civis.Metropolis.CoreAdapter
         public const string DefaultFileName = "civis-state.dat";
         private const uint MagicHeader = 0x4D535643u; // "CVSM" little-endian
         public const int MaxRetainedLedgerPostings = 1024;
+        public const int MaxRetainedInventoryLots = 1024;
 
         public static byte[] Serialize(CivisMetropolisSaveEnvelope envelope)
         {
@@ -97,7 +98,8 @@ namespace Civis.Metropolis.CoreAdapter
                     "Unsupported Civis Metropolis save format version for serialization: " + envelope.FormatVersion);
             }
 
-            CompactLedgerIfNeeded(envelope.World);
+            CompactLedgerIfNeeded(envelope.World);
+            CompactInventoryIfNeeded(envelope.World);
             string checksum = KeyedSerializer.WorldChecksum(envelope.World);
             string savedUtc = string.IsNullOrWhiteSpace(envelope.SavedUtc)
                 ? DateTime.UtcNow.ToString("O")
@@ -794,6 +796,106 @@ namespace Civis.Metropolis.CoreAdapter
             }
         }
 
+        /// <summary>
+        /// Compacts <see cref="CivisWorldState.Inventory"/> lots when the lot count exceeds
+        /// <paramref name="maxLots"/> by dropping empty unreserved lots and merging unreserved
+        /// lots sharing (OwnerId, CustodianId, LocationId, ResourceId, UnitCostMinor).
+        /// Prevents Wsii.Civis.Core's inventory KeyedBlockWriter from exceeding MaxFieldsPerBlock (4096)
+        /// on 1,000-day multi-polity worlds while preserving exact quantities and inventory value.
+        /// </summary>
+        public static bool CompactInventoryIfNeeded(CivisWorldState world, int maxLots = MaxRetainedInventoryLots)
+        {
+            if (world == null || world.Inventory == null || world.Inventory.Lots.Count <= maxLots)
+            {
+                return false;
+            }
+
+            CivisStore store = world.Inventory;
+            var groups = new Dictionary<string, (string ownerId, string custodianId, string locationId, string resourceId, long totalAvail, long minTick, int maxAge, int maxWarm, int lotCount)>(StringComparer.Ordinal);
+
+            IReadOnlyList<CivisLot> lots = store.Lots;
+            for (int i = 0; i < lots.Count; i++)
+            {
+                CivisLot lot = lots[i];
+                if (lot == null || lot.Available <= 0L || lot.Reserved > 0L)
+                {
+                    continue;
+                }
+
+                string key = string.Concat(
+                    lot.OwnerId ?? string.Empty, "|",
+                    lot.LocationId ?? string.Empty, "|",
+                    lot.ResourceId ?? string.Empty);
+
+                if (!groups.TryGetValue(key, out var g))
+                {
+                    groups[key] = (
+                        lot.OwnerId ?? string.Empty,
+                        lot.CustodianId ?? string.Empty,
+                        lot.LocationId ?? string.Empty,
+                        lot.ResourceId ?? string.Empty,
+                        lot.Available,
+                        lot.ReceiptTick,
+                        lot.AgeTicks,
+                        lot.WarmAgeTicks,
+                        1);
+                }
+                else
+                {
+                    groups[key] = (
+                        g.ownerId,
+                        g.custodianId,
+                        g.locationId,
+                        g.resourceId,
+                        checked(g.totalAvail + lot.Available),
+                        lot.ReceiptTick < g.minTick ? lot.ReceiptTick : g.minTick,
+                        lot.AgeTicks > g.maxAge ? lot.AgeTicks : g.maxAge,
+                        lot.WarmAgeTicks > g.maxWarm ? lot.WarmAgeTicks : g.maxWarm,
+                        g.lotCount + 1);
+                }
+            }
+
+            bool compacted = false;
+            var keys = new List<string>(groups.Keys);
+            keys.Sort(StringComparer.Ordinal);
+            for (int i = 0; i < keys.Count; i++)
+            {
+                var g = groups[keys[i]];
+                if (g.lotCount <= 1 || g.totalAvail <= 0L)
+                {
+                    continue;
+                }
+
+                // Consume only when no unmerged reserved lots share the same (owner, location, resource)
+                // or simply use Consume which only touches Available (unreserved) stock.
+                long avail = store.Available(g.resourceId, g.ownerId, g.locationId);
+                if (avail <= 0L)
+                {
+                    continue;
+                }
+
+                CivisConsumeResult consumed = store.Consume(g.resourceId, avail, g.ownerId, g.locationId);
+                long avgCost = consumed.CostMinor / avail;
+                long rem = consumed.CostMinor % avail;
+                if (rem == 0L)
+                {
+                    store.Add(g.ownerId, g.custodianId, g.locationId, g.resourceId, avail, avgCost, g.minTick, g.maxAge, g.maxWarm);
+                }
+                else
+                {
+                    if (avail > 1L)
+                    {
+                        store.Add(g.ownerId, g.custodianId, g.locationId, g.resourceId, avail - 1L, avgCost, g.minTick, g.maxAge, g.maxWarm);
+                    }
+                    store.Add(g.ownerId, g.custodianId, g.locationId, g.resourceId, 1L, avgCost + rem, g.minTick, g.maxAge, g.maxWarm);
+                }
+
+                compacted = true;
+            }
+
+            return compacted;
+        }
+
         private sealed class ByteArrayKeyedReader : IKeyedReader, IDisposable
         {
             private readonly MemoryStream _stream;

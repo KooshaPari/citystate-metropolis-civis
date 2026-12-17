@@ -149,8 +149,7 @@ namespace Civis.Metropolis.Mod
                 Battlefield.SetPolityWcon(pid, wcon);
             }
 
-            _assetRegistry = new CivisAssetMeshRegistry(_mod);
-            _assetRegistry.LoadAll();
+            _assetRegistry = CivisAssetMeshRegistry.AcquireShared(_mod);
             InitializeRenderResources();
             _tacticalOverlayDirty = true;
 
@@ -539,7 +538,7 @@ namespace Civis.Metropolis.Mod
                 _playerUnitMat = null;
                 _aiUnitMat = null;
                 _unitHullMesh = null;
-                _assetRegistry.Dispose();
+                _assetRegistry.Release();
                 _assetRegistry = null;
             }
 
@@ -1011,8 +1010,20 @@ namespace Civis.Metropolis.Mod
             {
                 _playerUnitMat = CreateInstancedTintedMaterial(template, "CivisUnitMat_Player", new Color(0.18f, 0.52f, 0.96f, 1f));
                 _aiUnitMat = CreateInstancedTintedMaterial(template, "CivisUnitMat_AI", new Color(0.88f, 0.26f, 0.22f, 1f));
-                _convoyMat = CreateInstancedTintedMaterial(template, "CivisConvoyMat", new Color(0.95f, 0.78f, 0.22f, 1f));
-                _shellMat = CreateInstancedTintedMaterial(template, "CivisShellMat", new Color(2.2f, 1.1f, 0.25f, 1f));
+            }
+
+            // Convoy and shell materials are needed even when clean-room unit materials
+            // load; they are independent of that branch and must never stay null.
+            if (template != null)
+            {
+                if (_convoyMat == null)
+                {
+                    _convoyMat = CreateInstancedTintedMaterial(template, "CivisConvoyMat", new Color(0.95f, 0.78f, 0.22f, 1f));
+                }
+                if (_shellMat == null)
+                {
+                    _shellMat = CreateInstancedTintedMaterial(template, "CivisShellMat", new Color(2.2f, 1.1f, 0.25f, 1f));
+                }
             }
         }
 

@@ -41,18 +41,30 @@ namespace Civis.Metropolis.Mod
                 { "civis_dragons_teeth", "Cube.fbx" }
             };
 
+        // One registry per scene/mod folder. Bridges acquire it and call Release() in
+        // Dispose so the final owner destroys every loaded mesh, texture and material.
+        private static CivisAssetMeshRegistry _shared;
+        private static string _sharedFolder;
+        private static int _sharedRefs;
+
         private readonly CivisMetropolisMod _mod;
         private readonly string _modFolder;
         private readonly Dictionary<string, Mesh> _meshes = new Dictionary<string, Mesh>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Texture2D> _textures = new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, Material> _assetMaterials =
+            new Dictionary<string, Material>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, Material> _assetPlayerMaterials =
+            new Dictionary<string, Material>(StringComparer.OrdinalIgnoreCase);
         private readonly List<Material> _ownedMaterials = new List<Material>();
         private readonly List<string> _fallbacks = new List<string>();
         private bool _disposed;
+        private int _refs;
 
         public int LoadedMeshCount => _meshes.Count;
         public int LoadedTextureCount => _textures.Count;
         public int FallbackCount => _fallbacks.Count;
         public IReadOnlyList<string> Fallbacks => _fallbacks;
+        public int AssetMaterialCount => _assetMaterials.Count;
         public Material PlayerMaterial { get; private set; }
         public Material AiMaterial { get; private set; }
 
@@ -60,6 +72,67 @@ namespace Civis.Metropolis.Mod
         {
             _mod = mod ?? throw new ArgumentNullException(nameof(mod));
             _modFolder = mod.Folder ?? string.Empty;
+        }
+
+        /// <summary>
+        /// Returns the one registry shared by all bridges in the current scene. The first
+        /// caller loads all 17 packs; each caller must pair its acquire with Release().
+        /// </summary>
+        public static CivisAssetMeshRegistry AcquireShared(CivisMetropolisMod mod)
+        {
+            if (mod == null)
+            {
+                throw new ArgumentNullException(nameof(mod));
+            }
+
+            string folder = mod.Folder ?? string.Empty;
+            if (_shared != null && !string.Equals(_sharedFolder, folder, StringComparison.OrdinalIgnoreCase))
+            {
+                // A different save/mod folder means a different scene. Drop the old scene's
+                // resources before loading the new scene's pack.
+                _shared.Dispose();
+                _shared = null;
+                _sharedRefs = 0;
+            }
+
+            if (_shared == null || _shared._disposed)
+            {
+                _shared = new CivisAssetMeshRegistry(mod);
+                _sharedFolder = folder;
+                _sharedRefs = 0;
+                _shared.LoadAll();
+            }
+
+            _shared._refs++;
+            _sharedRefs++;
+            return _shared;
+        }
+
+        /// <summary>Releases one shared reference. The last release destroys all assets.</summary>
+        public void Release()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (_refs > 0)
+            {
+                _refs--;
+            }
+            if (_sharedRefs > 0)
+            {
+                _sharedRefs--;
+            }
+            if (!ReferenceEquals(this, _shared) || _refs > 0)
+            {
+                return;
+            }
+
+            _shared = null;
+            _sharedFolder = null;
+            _sharedRefs = 0;
+            Dispose();
         }
 
         /// <summary>
@@ -112,7 +185,7 @@ namespace Civis.Metropolis.Mod
             }
             string report = "Clean-room assets loaded: " + LoadedMeshCount + "/" + RequiredCount
                 + " meshes, " + LoadedTextureCount + "/" + (RequiredCount * 3)
-                + " textures, fallbacks=" + FallbackCount + ".";
+                + " textures, " + AssetMaterialCount + " per-asset materials, fallbacks=" + FallbackCount + ".";
             if (FallbackCount == 0)
             {
                 _mod.Log(LogPrefix + report);
@@ -179,6 +252,46 @@ namespace Civis.Metropolis.Mod
             return player ? PlayerMaterial : AiMaterial;
         }
 
+        /// <summary>AI-tinted material bound to one asset's own albedo/normal/mask maps.</summary>
+        public Material GetAssetMaterial(string assetName)
+        {
+            Material mat;
+            return _assetMaterials.TryGetValue(assetName, out mat) ? mat : AiMaterial;
+        }
+
+        /// <summary>Player-tinted material bound to one asset's own albedo/normal/mask maps.</summary>
+        public Material GetAssetMaterial(string assetName, bool player)
+        {
+            if (!player)
+            {
+                return GetAssetMaterial(assetName);
+            }
+
+            Material mat;
+            return _assetPlayerMaterials.TryGetValue(assetName, out mat) ? mat : PlayerMaterial;
+        }
+
+        /// <summary>Material matching a patrol entity's mesh, tinted by actual polity ownership.</summary>
+        public Material GetPatrolMaterial(PatrolEntityKind kind, bool player)
+        {
+            string assetName;
+            switch (kind)
+            {
+                case PatrolEntityKind.InfantryFireteam: assetName = "civis_infantry"; break;
+                case PatrolEntityKind.Mrap:
+                case PatrolEntityKind.SupplyTruck: assetName = "civis_mrap"; break;
+                case PatrolEntityKind.Ifv: assetName = "civis_ifv"; break;
+                case PatrolEntityKind.Mbt: assetName = "civis_mbt"; break;
+                case PatrolEntityKind.CapFighter: assetName = "civis_jet"; break;
+                case PatrolEntityKind.ReconUav: assetName = "civis_fpv_drone"; break;
+                case PatrolEntityKind.AttackHelicopter: assetName = "civis_helo"; break;
+                case PatrolEntityKind.PatrolBoat: assetName = "civis_patrol_boat"; break;
+                default: return GetMaterial(player);
+            }
+
+            return GetAssetMaterial(assetName, player);
+        }
+
         private Mesh TryLoadMesh(string name)
         {
             string path = Path.Combine(_modFolder, "assets", "models", name + ".fbx");
@@ -236,18 +349,31 @@ namespace Civis.Metropolis.Mod
                 return;
             }
 
-            PlayerMaterial = CreateMaterial(template, "CivisCleanRoom_Player", new Color(0.72f, 0.82f, 0.68f, 1f));
-            AiMaterial = CreateMaterial(template, "CivisCleanRoom_AI", new Color(0.88f, 0.48f, 0.42f, 1f));
+            PlayerMaterial = CreateMaterial(template, "CivisCleanRoom_Player", null, new Color(0.72f, 0.82f, 0.68f, 1f));
+            AiMaterial = CreateMaterial(template, "CivisCleanRoom_AI", null, new Color(0.88f, 0.48f, 0.42f, 1f));
+
+            // Every asset gets its own PBR material pair, bound to that asset's own three
+            // textures. Nothing is hardcoded to civis_mbt any more.
+            for (int i = 0; i < AssetNames.Length; i++)
+            {
+                string name = AssetNames[i];
+                Material ai = CreateMaterial(template, "CivisCleanRoom_" + name + "_AI", name,
+                    new Color(0.88f, 0.48f, 0.42f, 1f));
+                Material player = CreateMaterial(template, "CivisCleanRoom_" + name + "_Player", name,
+                    new Color(0.72f, 0.82f, 0.68f, 1f));
+                _assetMaterials[name] = ai;
+                _assetPlayerMaterials[name] = player;
+            }
         }
 
-        private Material CreateMaterial(Material template, string name, Color tint)
+        private Material CreateMaterial(Material template, string name, string assetName, Color tint)
         {
             Material mat = new Material(template) { name = name, enableInstancing = true };
 
             // HDRP/Lit keywords and maps. Missing maps simply leave the keyword off.
-            Texture2D albedo = GetTexture("civis_mbt", "albedo");
-            Texture2D normal = GetTexture("civis_mbt", "normal");
-            Texture2D mask = GetTexture("civis_mbt", "mask");
+            Texture2D albedo = assetName == null ? null : GetTexture(assetName, "albedo");
+            Texture2D normal = assetName == null ? null : GetTexture(assetName, "normal");
+            Texture2D mask = assetName == null ? null : GetTexture(assetName, "mask");
             SetTexture(mat, "_BaseColorMap", albedo);
             SetTexture(mat, "_NormalMap", normal);
             SetTexture(mat, "_MaskMap", mask);
@@ -300,11 +426,42 @@ namespace Civis.Metropolis.Mod
                 try { UnityEngine.Object.Destroy(_ownedMaterials[i]); } catch { }
             }
 
+            // Loaded meshes and textures are our GPU allocations too. Built-in fallback
+            // meshes are engine-owned; Destroy on them is a harmless no-op in practice but
+            // is avoided explicitly by destroying only names we loaded through SGModAPI.
+            foreach (KeyValuePair<string, Mesh> entry in _meshes)
+            {
+                if (entry.Value != null && !IsBuiltinFallback(entry.Key, entry.Value))
+                {
+                    try { UnityEngine.Object.Destroy(entry.Value); } catch { }
+                }
+            }
+            foreach (KeyValuePair<string, Texture2D> entry in _textures)
+            {
+                if (entry.Value != null)
+                {
+                    try { UnityEngine.Object.Destroy(entry.Value); } catch { }
+                }
+            }
+
             _ownedMaterials.Clear();
+            _assetMaterials.Clear();
+            _assetPlayerMaterials.Clear();
             _meshes.Clear();
             _textures.Clear();
             PlayerMaterial = null;
             AiMaterial = null;
+        }
+
+        private static bool IsBuiltinFallback(string assetName, Mesh mesh)
+        {
+            string fallback;
+            if (!FallbackMeshes.TryGetValue(assetName, out fallback))
+            {
+                return false;
+            }
+            string builtinName = "Civis_" + assetName;
+            return !string.Equals(mesh.name, builtinName, StringComparison.Ordinal);
         }
     }
 }

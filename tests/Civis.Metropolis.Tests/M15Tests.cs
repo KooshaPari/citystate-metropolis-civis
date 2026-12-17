@@ -507,7 +507,9 @@ namespace Civis.Metropolis.Tests
                 ctrl.World, ctrl.Grid, 1u, 99999f, 99999f, TerritoryEnforcementMode.StrictBlock);
             Assert(!oob.Allowed && oob.ReasonCode == "out_of_bounds", "Out-of-bounds must be blocked in StrictBlock");
 
-            // 3. Hard settlement caps enforced even when a polity is pre-saturated and ticked 100 days
+            // 3. P0-1 removed the fixed road-spur parity/cap deadlock. A pre-saturated polity with
+            //    a flooded treasury must keep growing past the old fixed cap (no deadlock), while
+            //    staying bounded by the wealth/population scaled cap from ResolveRoadSpurCap.
             PolityState neighbor = ctrl.World.Polities[2u];
             PolitySettlementState state = ctrl.SettlementStates[2u];
             state.BuiltRoadSpurs = PolityDevelopmentEngine.MaxRoadSpursPerPolity;
@@ -522,8 +524,17 @@ namespace Civis.Metropolis.Tests
                 ctrl.AdvanceDay();
             }
 
-            Assert(state.BuiltRoadSpurs == PolityDevelopmentEngine.MaxRoadSpursPerPolity,
-                "BuiltRoadSpurs cap violated: " + state.BuiltRoadSpurs);
+            // Mirror PolityDevelopmentEngine.ResolveRoadSpurCap from public state:
+            // MaxRoadSpursPerPolity + wealthSteps*4 + populationSteps*4, each step capped at 4.
+            int wealthSteps = (int)Math.Min(4L, Math.Max(0L, neighbor.TreasuryMinor / 75000L));
+            int populationSteps = Math.Min(4, Math.Max(0, neighbor.OwnedTiles.Count / 4));
+            int scaledRoadSpurCap = PolityDevelopmentEngine.MaxRoadSpursPerPolity + wealthSteps * 4 + populationSteps * 4;
+
+            Assert(state.BuiltRoadSpurs > PolityDevelopmentEngine.MaxRoadSpursPerPolity,
+                "No fixed-cap deadlock: growth must continue past the old hard cap "
+                + PolityDevelopmentEngine.MaxRoadSpursPerPolity + ", got " + state.BuiltRoadSpurs);
+            Assert(state.BuiltRoadSpurs <= scaledRoadSpurCap,
+                "BuiltRoadSpurs exceeded scaled cap " + scaledRoadSpurCap + ": " + state.BuiltRoadSpurs);
             Assert(state.BuiltPropClusters == PolityDevelopmentEngine.MaxPropClustersPerPolity,
                 "BuiltPropClusters cap violated: " + state.BuiltPropClusters);
             Assert(neighbor.OwnedTiles.Count <= PolityDevelopmentEngine.MaxOwnedTilesPerPolity,

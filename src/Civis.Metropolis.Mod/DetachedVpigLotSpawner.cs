@@ -227,7 +227,7 @@ namespace Civis.Metropolis.Mod
                         var tile = new LotTile((sbyte)x, (sbyte)z, cellPos);
                         bool isBldg = buildMask == null || buildMask[x, z];
                         tile.type = isBldg ? (byte)TileType.Building : (byte)TileType.Free;
-                        tile.level = isBldg ? (byte)2 : (byte)0;
+                        tile.level = floorsReal;
                         ld.grid[x, z] = tile;
                     }
                 }
@@ -241,15 +241,14 @@ namespace Civis.Metropolis.Mod
                     lb.SetBuildingEntrance(lu);
                 }
 
-                var styleSeed = new Vector2Int(Mathf.RoundToInt(groundedOrigin.x), Mathf.RoundToInt(groundedOrigin.z));
-                lb.PickStyles(lu, styleSeed);
-
+                // Pick the actual building set before style picking and BlockDataOf so the
+                // resulting model matches the chosen set and its floor count.
                 BuildingSets fam = Assets._.GetBuildingSets(lu);
                 if (fam != null && fam.lod0Sets != null && fam.lod0Sets.Length > 0)
                 {
                     int chosenIdx = preferredSetIndex >= 0 && preferredSetIndex < fam.lod0Sets.Length
                         ? preferredSetIndex
-                        : PickVettedSetIndex(fam, styleSeed.x * 31 + styleSeed.y);
+                        : PickVettedSetIndex(fam, Mathf.RoundToInt(groundedOrigin.x) * 31 + Mathf.RoundToInt(groundedOrigin.z));
 
                     if (chosenIdx >= 0 && chosenIdx < fam.lod0Sets.Length)
                     {
@@ -257,6 +256,9 @@ namespace Civis.Metropolis.Mod
                         lu.data.buildingSetID = SGModBuilding.GetID(fam, chosenIdx);
                     }
                 }
+
+                var styleSeed = new Vector2Int(Mathf.RoundToInt(groundedOrigin.x), Mathf.RoundToInt(groundedOrigin.z));
+                lb.PickStyles(lu, styleSeed);
 
                 lu.data.blockData = lb.BlockDataOf(lu);
                 if (lu.data.blockData == null || lu.data.blockData.Length == 0)
@@ -291,6 +293,7 @@ namespace Civis.Metropolis.Mod
             }
 
             try { VPIGBuildingManager.UnregisterLot(lu); } catch { }
+            try { VPIGGroundManager.UnregisterLot(lu); } catch { }
             try { LotBuildingCollision.Clear(lu); } catch { }
             try
             {

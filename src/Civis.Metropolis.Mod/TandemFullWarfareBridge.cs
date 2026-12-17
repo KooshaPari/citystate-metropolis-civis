@@ -5,6 +5,7 @@ using System.IO;
 using Civis.Metropolis.CoreAdapter;
 using Civis.Metropolis.CoreAdapter.Arsenal;
 using Civis.Metropolis.CoreAdapter.BorderAndIads;
+using Civis.Metropolis.CoreAdapter.Economy;
 using Civis.Metropolis.CoreAdapter.Patrols;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -37,6 +38,9 @@ namespace Civis.Metropolis.Mod
         private readonly Matrix4x4[] _matrices = new Matrix4x4[MaxInstancedBucket];
         private readonly Dictionary<uint, long> _tollBaseline = new Dictionary<uint, long>();
         private readonly Dictionary<string, string> _quickSpamIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, int> _productionRoutes = new Dictionary<string, int>(StringComparer.Ordinal);
+        // [0]=moneyMinor, [1]=steelParts, [2]=fuel, [3]=munitions last credited from the economy.
+        private readonly Dictionary<string, long[]> _stockCreditBaseline = new Dictionary<string, long[]>(StringComparer.Ordinal);
 
         private readonly string _playerPolityKey;
 
@@ -55,6 +59,8 @@ namespace Civis.Metropolis.Mod
         public bool DelegationHatEnabled => _controller != null && _controller.SandboxSettings != null
             && _controller.SandboxSettings.Delegation != DelegationMask.Manual;
         public long TotalTollRevenueMinor { get; private set; }
+        public int TotalProducedBatches { get; private set; }
+        public int TotalProducedUnitsSpawned { get; private set; }
         public int QueuedOrderCount
         {
             get
@@ -118,14 +124,17 @@ namespace Civis.Metropolis.Mod
             _econBridge = econBridge;
             _facilityBridge = facilityBridge;
             _tollBaseline.Clear();
+            _productionRoutes.Clear();
+            _stockCreditBaseline.Clear();
+            TotalProducedBatches = 0;
+            TotalProducedUnitsSpawned = 0;
             TotalTollRevenueMinor = 0L;
 
             RegisterPolities(controller);
             SeedAmbientPatrols(controller);
             SeedDefensiveSites(controller);
             PrepareRenderResources();
-            _assetRegistry = new CivisAssetMeshRegistry(_mod);
-            _assetRegistry.LoadAll();
+            _assetRegistry = CivisAssetMeshRegistry.AcquireShared(_mod);
             _renderBuckets = new PatrolRenderBuckets(_assetRegistry);
 
             _mod.Log(LogPrefix + "Full Warfare initialized: " + ActivePatrolCount +
@@ -160,7 +169,9 @@ namespace Civis.Metropolis.Mod
 
             if (_production != null)
             {
-                _production.AdvanceDay(_playerPolityKey, _controller.DayCount);
+                SyncProductionStocks();
+                IReadOnlyList<ProducedBatchEvent> produced = _production.AdvanceDay(_playerPolityKey, _controller.DayCount);
+                SpawnProducedBatches(produced);
             }
 
             CollectTollRevenue();
@@ -206,7 +217,7 @@ namespace Civis.Metropolis.Mod
                 var rot = Quaternion.Euler(0f, t.YawRad * Mathf.Rad2Deg, t.BankRad * Mathf.Rad2Deg);
                 var matrix = Matrix4x4.TRS(pos, rot, Vector3.one);
                 _matrices[i] = matrix;
-                _renderBuckets.Add(t.EntityKind, matrix);
+                _renderBuckets.Add(t);
             }
 
             var rp = new RenderParams(_patrolMaterial)
@@ -302,9 +313,11 @@ namespace Civis.Metropolis.Mod
 
             _disposed = true;
             _production = null;
+            _productionRoutes.Clear();
+            _stockCreditBaseline.Clear();
             if (_assetRegistry != null)
             {
-                _assetRegistry.Dispose();
+                _assetRegistry.Release();
                 _assetRegistry = null;
             }
 
@@ -343,7 +356,7 @@ namespace Civis.Metropolis.Mod
 
                 try
                 {
-                    _production.RegisterPolity(key, new PolityResourceStock(0L, 0, 0, 0));
+                    _production.RegisterPolity(key, CreateProductionStock(key, polityId));
                 }
                 catch (Exception ex)
                 {
@@ -352,7 +365,222 @@ namespace Civis.Metropolis.Mod
             }
 
             // Register the player explicitly so quick-spam always has a stock ledger.
-            _production.RegisterPolity(_playerPolityKey, new PolityResourceStock(0L, 0, 0, 0));
+            _production.RegisterPolity(_playerPolityKey, CreateProductionStock(_playerPolityKey, LivingWorldController.PlayerPolityId));
+        }
+
+        /// <summary>
+        /// Reads the authoritative CivisLedger cash balance and MaterialEconomyEngine inventory
+        /// totals for a polity. Arsenal production stocks are a funded mirror of these values,
+        /// never a free-standing zero ledger.
+        /// </summary>
+        private void ReadEconomySnapshot(uint polityId, out long moneyMinor, out int steelParts, out int fuel, out int munitions)
+        {
+            moneyMinor = 0L;
+            steelParts = 0;
+            fuel = 0;
+            munitions = 0;
+
+            MaterialEconomyEngine engine = _econBridge != null ? _econBridge.Engine : null;
+            if (engine == null || _controller == null || _controller.World == null)
+            {
+                return;
+            }
+
+            string ownerKey = "polity:" + polityId.ToString(CultureInfo.InvariantCulture);
+            moneyMinor = Math.Max(0L, _controller.World.Ledger.Balance(ownerKey, "cash"));
+            steelParts = Math.Max(0, engine.GetPolityGoodTotal(polityId, MaterialGood.SteelParts));
+            fuel = Math.Max(0, engine.GetPolityGoodTotal(polityId, MaterialGood.Fuel));
+            munitions = Math.Max(0, engine.GetPolityGoodTotal(polityId, MaterialGood.Munitions));
+        }
+
+        private PolityResourceStock CreateProductionStock(string key, uint polityId)
+        {
+            long money;
+            int steel;
+            int fuelValue;
+            int munitions;
+            ReadEconomySnapshot(polityId, out money, out steel, out fuelValue, out munitions);
+            _stockCreditBaseline[key] = new[] { money, (long)steel, (long)fuelValue, (long)munitions };
+            return new PolityResourceStock(money, steel, fuelValue, munitions);
+        }
+
+        /// <summary>
+        /// Credits only positive increases in economy balances into the funded arsenal stock.
+        /// Credit-only deltas prevent the same ledger cash or material from funding repeated
+        /// batches across days while still letting production resume after resupply.
+        /// </summary>
+        private void SyncProductionStocks()
+        {
+            if (_production == null || _controller == null || _controller.World == null || _controller.World.Polities == null)
+            {
+                return;
+            }
+
+            foreach (uint polityId in _controller.World.Polities.Keys)
+            {
+                string key = polityId.ToString(CultureInfo.InvariantCulture);
+                long[] baseline;
+                if (!_stockCreditBaseline.TryGetValue(key, out baseline))
+                {
+                    continue;
+                }
+
+                long money;
+                int steel;
+                int fuelValue;
+                int munitions;
+                ReadEconomySnapshot(polityId, out money, out steel, out fuelValue, out munitions);
+
+                PolityResourceStock stock;
+                try
+                {
+                    stock = _production.GetStock(key);
+                }
+                catch (KeyNotFoundException)
+                {
+                    continue;
+                }
+
+                long[] current = { money, steel, fuelValue, munitions };
+                for (int i = 0; i < current.Length; i++)
+                {
+                    long delta = current[i] - baseline[i];
+                    if (delta > 0L)
+                    {
+                        switch (i)
+                        {
+                            case 0: stock.MoneyMinor += delta; break;
+                            case 1: stock.SteelParts += (int)delta; break;
+                            case 2: stock.Fuel += (int)delta; break;
+                            case 3: stock.Munitions += (int)delta; break;
+                        }
+                    }
+
+                    baseline[i] = current[i];
+                }
+            }
+        }
+
+        /// <summary>
+        /// Turns completed production batches into live patrol entities at their rally points.
+        /// Stationary defenses have no mobile patrol representation and are counted as batches only.
+        /// </summary>
+        private void SpawnProducedBatches(IReadOnlyList<ProducedBatchEvent> batches)
+        {
+            if (batches == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < batches.Count; i++)
+            {
+                ProducedBatchEvent batch = batches[i];
+                TotalProducedBatches++;
+
+                uint polityId;
+                if (!uint.TryParse(batch.PolityId, NumberStyles.None, CultureInfo.InvariantCulture, out polityId) || polityId == 0u)
+                {
+                    continue;
+                }
+
+                PatrolEntityKind kind;
+                if (!TryMapBatchToPatrol(batch.Domain, out kind))
+                {
+                    continue;
+                }
+
+                int routeId = EnsureProductionRoute(polityId, batch.Domain, batch.RallyPointX, batch.RallyPointY);
+                if (routeId < 0)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    _patrols.SpawnPatrol(polityId, kind, routeId, PatrolOperationalMode.Peace);
+                    TotalProducedUnitsSpawned += Math.Max(0, batch.QuantityProduced);
+                }
+                catch (Exception ex)
+                {
+                    _mod.LogWarning(LogPrefix + "Production spawn skipped for " + batch.UnitId + ": " + ex.Message);
+                }
+            }
+        }
+
+        private static bool TryMapBatchToPatrol(ArsenalDomain domain, out PatrolEntityKind kind)
+        {
+            switch (domain)
+            {
+                case ArsenalDomain.Land:
+                    kind = PatrolEntityKind.InfantryFireteam;
+                    return true;
+                case ArsenalDomain.SmallDrone:
+                case ArsenalDomain.Air:
+                    kind = PatrolEntityKind.ReconUav;
+                    return true;
+                case ArsenalDomain.Naval:
+                    kind = PatrolEntityKind.PatrolBoat;
+                    return true;
+                default:
+                    kind = PatrolEntityKind.InfantryFireteam;
+                    return false;
+            }
+        }
+
+        private int EnsureProductionRoute(uint polityId, ArsenalDomain domain, int rallyPointX, int rallyPointY)
+        {
+            string routeKey = polityId.ToString(CultureInfo.InvariantCulture) + ":" + ((int)domain).ToString(CultureInfo.InvariantCulture);
+            int existing;
+            if (_productionRoutes.TryGetValue(routeKey, out existing))
+            {
+                return existing;
+            }
+
+            long xCm = rallyPointX;
+            long zCm = rallyPointY;
+            int routeId = -1;
+            switch (domain)
+            {
+                case ArsenalDomain.Land:
+                    routeId = _patrols.RegisterWaypointRoute(
+                        PatrolDomain.Infantry,
+                        polityId,
+                        new[]
+                        {
+                            new PatrolWaypoint(xCm, 0L, zCm, PatrolAnchorKind.Barracks),
+                            new PatrolWaypoint(xCm + CmPerTile * 8L, 0L, zCm, PatrolAnchorKind.PerimeterWall),
+                            new PatrolWaypoint(xCm, 0L, zCm + CmPerTile * 8L, PatrolAnchorKind.SupplyDepot)
+                        });
+                    break;
+                case ArsenalDomain.SmallDrone:
+                case ArsenalDomain.Air:
+                    routeId = _patrols.RegisterAirOrbitRoute(
+                        polityId,
+                        PatrolAnchorKind.Airbase,
+                        AirOrbitShape.Racetrack,
+                        xCm,
+                        zCm,
+                        24000L,
+                        CmPerTile * 12L,
+                        CmPerTile * 3L);
+                    break;
+                case ArsenalDomain.Naval:
+                    var waypoints = new[]
+                    {
+                        new PatrolWaypoint(xCm, 0L, zCm, PatrolAnchorKind.NavalPier),
+                        new PatrolWaypoint(xCm + CmPerTile * 10L, 0L, zCm, PatrolAnchorKind.NavalPier)
+                    };
+                    int navalRoute;
+                    routeId = _patrols.TryRegisterNavalRoute(polityId, waypoints, out navalRoute) ? navalRoute : -1;
+                    break;
+            }
+
+            if (routeId >= 0)
+            {
+                _productionRoutes[routeKey] = routeId;
+            }
+
+            return routeId;
         }
 
         private void SeedAmbientPatrols(LivingWorldController controller)

@@ -65,6 +65,8 @@ namespace Civis.Metropolis.Mod
         private readonly CitystateTerrainSampleField _terrainField = new CitystateTerrainSampleField();
         private readonly Dictionary<uint, UrbanBuildPlan> _plansByPolity = new Dictionary<uint, UrbanBuildPlan>();
         private readonly HashSet<string> _materializedParcelKeys = new HashSet<string>();
+        private readonly HashSet<string> _materializedRoadKeys = new HashSet<string>();
+        private readonly HashSet<string> _coordinatedBuildingKeys = new HashSet<string>();
         private readonly List<LotUnit> _spawnedLots = new List<LotUnit>();
 
         private GameObject _rootGo;
@@ -134,7 +136,23 @@ namespace Civis.Metropolis.Mod
                 return;
             }
 
-            int targetPhase = Mathf.Clamp(dayCount / 15, 0, 4);
+            // Phase 4 is no longer gated by an arbitrary dayCount/15 ceiling. Each plan
+            // advances one phase per cadence while terrain and budget allow, so growth
+            // follows the polity instead of a fixed calendar cap.
+            int highestPhase = 0;
+            foreach (KeyValuePair<uint, UrbanBuildPlan> kv in _plansByPolity)
+            {
+                if (kv.Value != null && kv.Value.CurrentPhase > highestPhase)
+                {
+                    highestPhase = kv.Value.CurrentPhase;
+                }
+            }
+
+            int targetPhase = Mathf.Clamp(highestPhase + 1, 0, 4);
+            if (dayCount <= 0)
+            {
+                targetPhase = 0;
+            }
             foreach (KeyValuePair<uint, UrbanBuildPlan> kv in _plansByPolity)
             {
                 UrbanBuildPlan plan = kv.Value;
@@ -169,6 +187,8 @@ namespace Civis.Metropolis.Mod
             }
             _spawnedLots.Clear();
             _materializedParcelKeys.Clear();
+            _materializedRoadKeys.Clear();
+            _coordinatedBuildingKeys.Clear();
             _plansByPolity.Clear();
 
             if (_rootGo != null)
@@ -189,6 +209,10 @@ namespace Civis.Metropolis.Mod
             {
                 _rootGo = new GameObject("CivisUrbanPlannedCities");
             }
+
+            // Materialize the plan's road graph before any parcel so road-clearance checks
+            // see the real roads. TryAddRoad is authoritative; no direct RoadManager mutation.
+            MaterializePlanRoads(plan);
 
             for (int i = 0; i < plan.Parcels.Count; i++)
             {
@@ -213,6 +237,13 @@ namespace Civis.Metropolis.Mod
                 Vector3 origin = new Vector3(cx, 0f, cz) - (rot * Vector3.right * halfW) - (rot * Vector3.forward * halfD);
                 byte paletteIdx = (byte)((plan.PolityId * 5u + (uint)p.StyleSeed) % 12u);
 
+                if (!IsFootprintClearOfRoads(origin, rot, cols, rows, 6f))
+                {
+                    continue;
+                }
+
+                TryCoordinateAiBuilding(plan, p, cx, cz, yawDeg, floors);
+
                 LotUnit lu = DetachedVpigLotSpawner.SpawnDetachedVpigParcel(
                     parent: _rootGo.transform,
                     name: "CivisUrban_P" + plan.PolityId + "_" + p.ParcelId,
@@ -234,6 +265,164 @@ namespace Civis.Metropolis.Mod
                     _spawnedLots.Add(lu);
                 }
             }
+        }
+
+        private void MaterializePlanRoads(UrbanBuildPlan plan)
+        {
+            if (plan == null || plan.Segments == null || plan.Junctions == null)
+            {
+                return;
+            }
+
+            var junctions = new Dictionary<int, RoadJunction>();
+            for (int i = 0; i < plan.Junctions.Count; i++)
+            {
+                RoadJunction j = plan.Junctions[i];
+                if (j != null)
+                {
+                    junctions[j.JunctionId] = j;
+                }
+            }
+
+            for (int i = 0; i < plan.Segments.Count; i++)
+            {
+                RoadSegment seg = plan.Segments[i];
+                if (seg == null || !junctions.TryGetValue(seg.FromJunctionId, out RoadJunction a)
+                    || !junctions.TryGetValue(seg.ToJunctionId, out RoadJunction b))
+                {
+                    continue;
+                }
+
+                string key = plan.PolityId + ":" + seg.SegmentId;
+                if (!_materializedRoadKeys.Add(key))
+                {
+                    continue;
+                }
+
+                Vector3 start = new Vector3(a.XMm * 0.001f, 0f, a.ZMm * 0.001f);
+                Vector3 end = new Vector3(b.XMm * 0.001f, 0f, b.ZMm * 0.001f);
+                int width = seg.Class == RoadClass.Arterial ? 12 : 6;
+                byte style = AiSettlementBuilder.FindRoadStyle(width);
+                SGModEdit.StraightHandles(start, end, out Vector3 h0, out Vector3 h1);
+                try
+                {
+                    if (SGModEdit.TryAddRoad(start, h0, h1, end, width, style, out _, out _))
+                    {
+                        SGModEdit.Commit();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _mod.LogWarning("[CivisMetropolis] UrbanBasePlanner road " + key + " skipped: " + ex.Message);
+                }
+            }
+        }
+
+        private void TryCoordinateAiBuilding(UrbanBuildPlan plan, PlannedParcelLot parcel, float cx, float cz, float yawDeg, byte floors)
+        {
+            AiSettlementBuilder builder = _mod?.SettlementBuilder;
+            if (builder == null)
+            {
+                return;
+            }
+
+            string key = plan.PolityId + ":" + parcel.ParcelId;
+            if (!_coordinatedBuildingKeys.Add(key))
+            {
+                return;
+            }
+
+            BuildingStyleKind style;
+            switch (parcel.ZoneKind)
+            {
+                case UrbanZoneKind.CivicCore:
+                case UrbanZoneKind.MilitaryBase:
+                    style = BuildingStyleKind.CivicHq;
+                    break;
+                case UrbanZoneKind.Commercial:
+                    style = BuildingStyleKind.Commercial;
+                    break;
+                case UrbanZoneKind.Industrial:
+                case UrbanZoneKind.Logistics:
+                case UrbanZoneKind.Waterfront:
+                    style = BuildingStyleKind.Industrial;
+                    break;
+                default:
+                    style = BuildingStyleKind.Residential;
+                    break;
+            }
+
+            var placement = new PlannedBuildingPlacement(
+                cx, cz, yawDeg,
+                Mathf.Clamp(Mathf.RoundToInt((parcel.WidthMm * 0.001f) / DetachedVpigLotSpawner.CellSizeMeters), 2, 5),
+                Mathf.Clamp(Mathf.RoundToInt((parcel.DepthMm * 0.001f) / DetachedVpigLotSpawner.CellSizeMeters), 2, 5),
+                floors,
+                style);
+
+            if (!builder.TrySpawnCoordinatedBuilding(plan.PolityId, placement))
+            {
+                _coordinatedBuildingKeys.Remove(key);
+            }
+        }
+
+        private static bool IsFootprintClearOfRoads(Vector3 origin, Quaternion rot, int cols, int rows, float clearanceMeters)
+        {
+            Vector3 moveX = rot * Vector3.right * DetachedVpigLotSpawner.CellSizeMeters;
+            Vector3 moveZ = rot * Vector3.forward * DetachedVpigLotSpawner.CellSizeMeters;
+            var probes = new List<Vector3>(9)
+            {
+                origin,
+                origin + moveX * (cols - 1) * 0.5f + moveZ * (rows - 1) * 0.5f,
+                origin + moveX * (cols - 1),
+                origin + moveZ * (rows - 1),
+                origin + moveX * (cols - 1) + moveZ * (rows - 1),
+                origin + moveX * (cols - 1) * 0.5f,
+                origin + moveX * (cols - 1) + moveZ * (rows - 1) * 0.5f,
+                origin + moveX * (cols - 1) * 0.5f + moveZ * (rows - 1),
+                origin + moveZ * (rows - 1) * 0.5f
+            };
+            for (int i = 0; i < probes.Count; i++)
+            {
+                if (IsNearRoad(probes[i], clearanceMeters))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool IsNearRoad(Vector3 center, float clearanceMeters)
+        {
+            try
+            {
+                if (SGModEdit.RoadAt(center) >= 0)
+                {
+                    return true;
+                }
+
+                for (int i = 0; i < SGModEdit.RoadSlots; i++)
+                {
+                    if (!SGModEdit.TryGetRoad(i, out SGModEdit.Road road))
+                    {
+                        continue;
+                    }
+
+                    Vector3 mid = SGModEdit.PointOn(road, 0.5f);
+                    float width = road.width > 0f ? road.width : 12f;
+                    if (Vector2.Distance(new Vector2(center.x, center.z), new Vector2(mid.x, mid.z))
+                        <= clearanceMeters + width * 0.5f)
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch
+            {
+                return false;
+            }
+
+            return false;
         }
 
         private static void ResolveEstateAndServiceForZone(

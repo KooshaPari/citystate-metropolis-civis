@@ -100,8 +100,7 @@ namespace Civis.Metropolis.Mod
                 DiscoverStructuralProps();
                 if (_assetRegistry == null)
                 {
-                    _assetRegistry = new CivisAssetMeshRegistry(_mod);
-                    _assetRegistry.LoadAll();
+                    _assetRegistry = CivisAssetMeshRegistry.AcquireShared(_mod);
                 }
 
                 if (Assets._ != null && Assets._.Fences_FenceTool != null)
@@ -164,6 +163,26 @@ namespace Civis.Metropolis.Mod
             _orderQueue.Clear();
         }
 
+        /// <summary>
+        /// Spawns one AI building on behalf of another bridge (UrbanPlanBridge) through the
+        /// same road-clearance, dedup and detached-lot ownership path as settlement orders.
+        /// </summary>
+        public bool TrySpawnCoordinatedBuilding(uint polityId, PlannedBuildingPlacement placement)
+        {
+            if (_disposed || !_catalogReady)
+            {
+                return false;
+            }
+
+            if (!TrySpawnModularBuilding(polityId, SpawnedBuildingsCount, placement, out _))
+            {
+                return false;
+            }
+
+            SpawnedBuildingsCount++;
+            return true;
+        }
+
         private struct PropCandidate
         {
             public int Index;
@@ -184,7 +203,7 @@ namespace Civis.Metropolis.Mod
             _spawnedBuildingKeys.Clear();
             if (_assetRegistry != null)
             {
-                _assetRegistry.Dispose();
+                _assetRegistry.Release();
                 _assetRegistry = null;
             }
 
@@ -994,19 +1013,6 @@ namespace Civis.Metropolis.Mod
                 return false;
             }
 
-            // Never overlap an actual road centerline!
-            try
-            {
-                if (SGModEdit.RoadAt(worldCenter) >= 0)
-                {
-                    return false;
-                }
-            }
-            catch
-            {
-                // Ignore if RoadManager lookup unavailable
-            }
-
             EnsureBuildingsRoot();
 
             int cols = Mathf.Clamp(bp.FootprintCols, 2, 5);
@@ -1018,6 +1024,14 @@ namespace Civis.Metropolis.Mod
             float halfW = (cols - 1) * 0.5f * BuildingCellSizeMeters;
             float halfD = (rows - 1) * 0.5f * BuildingCellSizeMeters;
             Vector3 origin = worldCenter - (rot * Vector3.right * halfW) - (rot * Vector3.forward * halfD);
+
+            // Check every footprint corner, edge midpoint and center with road-width
+            // clearance BEFORE any building is created, not just the center pixel.
+            if (!IsFootprintClearOfRoads(origin, rot, cols, rows, BuildingCellSizeMeters))
+            {
+                return false;
+            }
+
             byte paletteIdx = (byte)((polityId * 5u + (uint)Math.Abs(salt)) % 12u);
 
             LotUnit lu = DetachedVpigLotSpawner.SpawnDetachedVpigParcel(
@@ -1045,6 +1059,57 @@ namespace Civis.Metropolis.Mod
             _spawnedBuildingKeys.Add(dedupKey);
             SpawnedBuildingsCount++;
             chosenSetName = bp.Style + ":" + estate;
+            return true;
+        }
+
+        private static bool IsFootprintClearOfRoads(Vector3 origin, Quaternion rot, int cols, int rows, float cellSizeMeters)
+        {
+            Vector3 moveX = rot * Vector3.right * cellSizeMeters;
+            Vector3 moveZ = rot * Vector3.forward * cellSizeMeters;
+            var probes = new List<Vector3>(9)
+            {
+                origin,
+                origin + moveX * ((cols - 1) * 0.5f) + moveZ * ((rows - 1) * 0.5f),
+                origin + moveX * (cols - 1),
+                origin + moveZ * (rows - 1),
+                origin + moveX * (cols - 1) + moveZ * (rows - 1),
+                origin + moveX * ((cols - 1) * 0.5f),
+                origin + moveX * (cols - 1) + moveZ * ((rows - 1) * 0.5f),
+                origin + moveX * ((cols - 1) * 0.5f) + moveZ * (rows - 1),
+                origin + moveZ * ((rows - 1) * 0.5f)
+            };
+
+            try
+            {
+                for (int i = 0; i < probes.Count; i++)
+                {
+                    if (SGModEdit.RoadAt(probes[i]) >= 0)
+                    {
+                        return false;
+                    }
+
+                    for (int r = 0; r < SGModEdit.RoadSlots; r++)
+                    {
+                        if (!SGModEdit.TryGetRoad(r, out SGModEdit.Road road))
+                        {
+                            continue;
+                        }
+
+                        Vector3 mid = SGModEdit.PointOn(road, 0.5f);
+                        float width = road.width > 0f ? road.width : 12f;
+                        float clearance = cellSizeMeters + width * 0.5f;
+                        if (Vector2.Distance(new Vector2(probes[i].x, probes[i].z), new Vector2(mid.x, mid.z)) <= clearance)
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // RoadManager lookup unavailable: fall through to allow the build.
+            }
+
             return true;
         }
 

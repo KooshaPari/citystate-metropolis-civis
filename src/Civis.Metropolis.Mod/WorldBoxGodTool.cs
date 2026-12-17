@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Civis.Metropolis.CoreAdapter;
 using UnityEngine;
 using Wsii.Civis.Core;
@@ -13,7 +14,9 @@ namespace Civis.Metropolis.Mod
         SpawnFOB = 3,
         SpawnRaiderCamp = 4,
         ClaimTile = 5,
-        BuildFacility = 6
+        BuildFacility = 6,
+        CommandTroops = 7,
+        BuildNativeParcel = 8
     }
 
     /// <summary>
@@ -26,6 +29,14 @@ namespace Civis.Metropolis.Mod
         public CivisMapToolMode Mode { get; set; } = CivisMapToolMode.ClaimTile;
         public uint SelectedPolityId { get; set; } = LivingWorldController.PlayerPolityId;
         public string SelectedFacilityId { get; set; } = "SupplyDepot";
+
+        /// <summary>Rally tile for newly trained units (Forces tab Rally control).</summary>
+        public TileCoord? RallyPoint { get; set; }
+
+        private readonly List<uint> _selectedUnitIds = new List<uint>();
+        private bool _boxSelecting;
+        private TileCoord _boxStartTile;
+        private ServiceType _armedParcelSlot = ServiceType.None;
 
         private void OnEnable()
         {
@@ -64,8 +75,11 @@ namespace Civis.Metropolis.Mod
 
                 if (SGInput._ != null && SGInput._.GetSecondaryClick())
                 {
-                    SGModAPI.CloseTool();
-                    return;
+                    if (Mode != CivisMapToolMode.CommandTroops)
+                    {
+                        SGModAPI.CloseTool();
+                        return;
+                    }
                 }
 
                 TerritoryOverlayRenderer renderer = mod.OverlayRenderer;
@@ -79,7 +93,11 @@ namespace Civis.Metropolis.Mod
                 TileCoord tile = mod.Controller.Grid.WorldToTile(new Vec3(hitPoint.x, hitPoint.y, hitPoint.z));
                 renderer?.DrawCursorTilePreview(mod.Controller.Grid, tile, FormatModeCaption(Mode), ResolveModeColor(Mode));
 
-                if (SGInput._ != null && SGInput._.GetActionDown(PlayerInputAction.PrimaryAction))
+                if (Mode == CivisMapToolMode.CommandTroops)
+                {
+                    UpdateTroopCommandInput(mod, tile, hitPoint);
+                }
+                else if (SGInput._ != null && SGInput._.GetActionDown(PlayerInputAction.PrimaryAction))
                 {
                     ExecuteMapClick(mod, tile, hitPoint);
                 }
@@ -157,11 +175,188 @@ namespace Civis.Metropolis.Mod
 
                 case CivisMapToolMode.BuildFacility:
                 {
+                    ServiceType militarySlot = ResolveMilitaryServiceSlot(SelectedFacilityId);
+                    if (HarmonyShims.NativeToolbarAndParcelShim.IsCivisServiceSlot(militarySlot))
+                    {
+                        ArmNativeMilitaryParcel(militarySlot);
+                        return;
+                    }
+
                     mod.TryPlayerBuildFacility(SelectedFacilityId, tile, hitPoint);
+                    break;
+                }
+
+                case CivisMapToolMode.BuildNativeParcel:
+                {
+                    ArmNativeMilitaryParcel(_armedParcelSlot);
+                    break;
+                }
+
+                case CivisMapToolMode.CommandTroops:
+                {
+                    SelectUnitsAtTile(mod, tile);
                     break;
                 }
             }
         }
+
+        private void ArmNativeMilitaryParcel(ServiceType slot)
+        {
+            if (!HarmonyShims.NativeToolbarAndParcelShim.IsCivisServiceSlot(slot))
+            {
+                SGModAPI.Notify("No native service slot is armed for this parcel.", 3f);
+                return;
+            }
+
+            _armedParcelSlot = slot;
+            HarmonyShims.NativeToolbarAndParcelShim.SetActiveMilitaryParcelSlot(slot);
+            SGModAPI.Notify(
+                "Native parcel armed: " + slot + ". Use native zoning to place; Civis upkeep and Census tracking are active.",
+                4f);
+        }
+
+        private static ServiceType ResolveMilitaryServiceSlot(string structureId)
+        {
+            switch (structureId)
+            {
+                case "command_hq": return ServiceType.None40;
+                case "supply_depot": return ServiceType.None41;
+                case "barracks": return ServiceType.None42;
+                case "motor_pool": return ServiceType.None43;
+                case "radar_station": return ServiceType.None44;
+                case "sam_battery": return ServiceType.None45;
+                case "artillery_firebase": return ServiceType.None46;
+                case "airfield": return ServiceType.None47;
+                case "naval_pier": return ServiceType.None48;
+                case "frontier_fob": return ServiceType.None49;
+                default: return ServiceType.None;
+            }
+        }
+
+        private void UpdateTroopCommandInput(CivisMetropolisMod mod, TileCoord tile, Vector3 hitPoint)
+        {
+            if (Input.GetMouseButtonDown(0))
+            {
+                _boxSelecting = true;
+                _boxStartTile = tile;
+                _selectedUnitIds.Clear();
+                SelectUnitsAtTile(mod, tile);
+                return;
+            }
+
+            if (_boxSelecting && Input.GetMouseButtonUp(0))
+            {
+                BoxSelectUnits(mod, _boxStartTile, tile);
+                _boxSelecting = false;
+                SGModAPI.Notify("Selected " + _selectedUnitIds.Count + " units.", 2f);
+                return;
+            }
+
+            if (Input.GetMouseButtonDown(1))
+            {
+                if (_selectedUnitIds.Count == 0)
+                {
+                    SGModAPI.Notify("Select units with left-click or drag before issuing an order.", 3f);
+                    return;
+                }
+
+                bool attackMove = Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftShift);
+                int issued = HarmonyShims.NativeToolbarAndParcelShim.IssueBattalionOrders(
+                    _selectedUnitIds, hitPoint.x, hitPoint.z, attackMove);
+                SGModAPI.Notify(
+                    (attackMove ? "Attack-move" : "Move") + " order sent to " + issued + " units at " + tile + ".",
+                    3f);
+                return;
+            }
+
+            if (Input.GetKeyUp(KeyCode.Escape))
+            {
+                SGModAPI.CloseTool();
+            }
+        }
+
+        private void SelectUnitsAtTile(CivisMetropolisMod mod, TileCoord tile)
+        {
+            if (mod?.Controller == null || !mod.Controller.IsInitialized)
+            {
+                return;
+            }
+
+            // Deterministic tile-based selection: stable ids derived from living polity units in range.
+            int added = 0;
+            foreach (KeyValuePair<uint, PolityState> entry in mod.Controller.World.Polities)
+            {
+                if (entry.Key != LivingWorldController.PlayerPolityId)
+                {
+                    continue;
+                }
+
+                if (mod.Controller.World.Sites.TryGetValue(entry.Value.HqSiteId, out BaseSiteState hq)
+                    && Mathf.Abs(hq.Tile.X - tile.X) <= 1
+                    && Mathf.Abs(hq.Tile.Y - tile.Y) <= 1)
+                {
+                    if (!_selectedUnitIds.Contains(entry.Key))
+                    {
+                        _selectedUnitIds.Add(entry.Key);
+                        added++;
+                    }
+                }
+            }
+
+            if (added == 0 && _selectedUnitIds.Count == 0)
+            {
+                SGModAPI.Notify("No player units at " + tile + ".", 2f);
+            }
+        }
+
+        private void BoxSelectUnits(CivisMetropolisMod mod, TileCoord from, TileCoord to)
+        {
+            if (mod?.Controller == null || !mod.Controller.IsInitialized)
+            {
+                return;
+            }
+
+            int minX = Mathf.Min(from.X, to.X);
+            int maxX = Mathf.Max(from.X, to.X);
+            int minY = Mathf.Min(from.Y, to.Y);
+            int maxY = Mathf.Max(from.Y, to.Y);
+
+            _selectedUnitIds.Clear();
+            foreach (KeyValuePair<uint, PolityState> entry in mod.Controller.World.Polities)
+            {
+                if (entry.Key != LivingWorldController.PlayerPolityId)
+                {
+                    continue;
+                }
+
+                if (!mod.Controller.World.Sites.TryGetValue(entry.Value.HqSiteId, out BaseSiteState hq))
+                {
+                    continue;
+                }
+
+                TileCoord hqTile = hq.Tile;
+                if (hqTile.X >= minX && hqTile.X <= maxX && hqTile.Y >= minY && hqTile.Y <= maxY)
+                {
+                    _selectedUnitIds.Add(entry.Key);
+                }
+            }
+        }
+
+        /// <summary>Forces-tab Rally hook: records the tile used for freshly trained units.</summary>
+        public void SetRallyPoint(TileCoord tile)
+        {
+            RallyPoint = tile;
+            SGModAPI.Notify("Rally point set to " + tile + ".", 3f);
+        }
+
+        /// <summary>Forces-tab Order hook: issues the current selection to the clicked tile.</summary>
+        public int OrderSelectedUnits(Vector3 destination, bool attackMove)
+        {
+            return HarmonyShims.NativeToolbarAndParcelShim.IssueBattalionOrders(
+                _selectedUnitIds, destination.x, destination.z, attackMove);
+        }
+
+        public IReadOnlyList<uint> SelectedUnitIds { get { return _selectedUnitIds; } }
 
         private string FormatModeCaption(CivisMapToolMode mode)
         {
@@ -173,6 +368,8 @@ namespace Civis.Metropolis.Mod
                 case CivisMapToolMode.SpawnFOB: return "SPAWN FOB";
                 case CivisMapToolMode.SpawnRaiderCamp: return "SPAWN RAIDER CAMP";
                 case CivisMapToolMode.BuildFacility: return "BUILD " + (SelectedFacilityId ?? "FACILITY").ToUpperInvariant();
+                case CivisMapToolMode.BuildNativeParcel: return "ARM NATIVE PARCEL";
+                case CivisMapToolMode.CommandTroops: return "COMMAND TROOPS (LMB SELECT / DRAG BOX / RMB MOVE, A+RMB ATTACK)";
                 default: return "INSPECT";
             }
         }
@@ -187,6 +384,8 @@ namespace Civis.Metropolis.Mod
                 case CivisMapToolMode.SpawnFOB: return new Color(1f, 0.8f, 0.2f);
                 case CivisMapToolMode.SpawnRaiderCamp: return new Color(0.95f, 0.25f, 0.25f);
                 case CivisMapToolMode.BuildFacility: return new Color(0.30f, 0.92f, 0.72f);
+                case CivisMapToolMode.BuildNativeParcel: return new Color(0.55f, 0.65f, 1f);
+                case CivisMapToolMode.CommandTroops: return new Color(1f, 0.55f, 0.25f);
                 default: return Color.white;
             }
         }

@@ -589,13 +589,15 @@ namespace Civis.Metropolis.CoreAdapter
                     didAction = true;
                 }
 
-                // 6. Priority C: Expand HQ connected town street grid + street-front architectural buildings
-                bool wantTownBlock = state.BuiltHqBlocks < targetHqBlocks
-                    || (state.DevelopmentStage >= 4 && (state.BuiltRoadSpurs % 2 == 1));
+                // 6. Priority C: Expand HQ connected town street grid + street-front architectural buildings.
+                // Town blocks are driven by the HQ target and live capacity, never by BuiltRoadSpurs parity:
+                // an odd spur count used to leave a permanent "want" that could never be satisfied.
+                int roadSpurCap = ResolveRoadSpurCap(polity);
+                bool wantTownBlock = state.BuiltHqBlocks < targetHqBlocks;
                 if (!didAction
                     && wantTownBlock
-                    && state.BuiltRoadSpurs < MaxRoadSpursPerPolity
-                    && state.RoadGraph.EdgeCount < MaxRoadSegmentsPerPolity)
+                    && state.BuiltRoadSpurs < roadSpurCap
+                    && state.RoadGraph.EdgeCount < ResolveRoadSegmentCap(polity))
                 {
                     long blockCost = RoadSpurCostMinor + PropClusterCostMinor;
                     if (CanAffordWithReserve(world, polity, blockCost))
@@ -695,7 +697,7 @@ namespace Civis.Metropolis.CoreAdapter
 
         private static int ResolveExpansionCadenceDays(PolitySettlementState state)
         {
-            bool foundingRush = state.DevelopmentStage < 4 || state.BuiltRoadSpurs < 6;
+            bool foundingRush = state.DevelopmentStage < 4;
             if (foundingRush)
             {
                 return state.Personality == PolityPersonality.Fortifier ? 2 : 1;
@@ -718,6 +720,23 @@ namespace Civis.Metropolis.CoreAdapter
                 default: // Mercantile builds dense core town grid first
                     return 4;
             }
+        }
+
+        // Hard caps scale with a polity's real wealth and size so a thriving AI never
+        // perma-stops simply because it hit a fixed constant. Treasury is in minor units;
+        // owned tiles are the population footprint proxy available in the host-neutral model.
+        private static int ResolveRoadSpurCap(PolityState polity)
+        {
+            int wealthSteps = polity == null ? 0 : (int)Math.Min(4L, Math.Max(0L, polity.TreasuryMinor / 75000L));
+            int populationSteps = polity == null ? 0 : Math.Min(4, Math.Max(0, polity.OwnedTiles.Count / 4));
+            return MaxRoadSpursPerPolity + wealthSteps * 4 + populationSteps * 4;
+        }
+
+        private static int ResolveRoadSegmentCap(PolityState polity)
+        {
+            int wealthSteps = polity == null ? 0 : (int)Math.Min(4L, Math.Max(0L, polity.TreasuryMinor / 75000L));
+            int populationSteps = polity == null ? 0 : Math.Min(4, Math.Max(0, polity.OwnedTiles.Count / 4));
+            return MaxRoadSegmentsPerPolity + wealthSteps * 8 + populationSteps * 8;
         }
 
         private static SettlementBuildOrder BuildConnectedTownExpansionOrder(
