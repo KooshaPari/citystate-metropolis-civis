@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>Civis.Metropolis.ThemePackTests</AssemblyName>
+    <RootNamespace>Civis.Metropolis.ThemePackTests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Civis.Metropolis.CoreAdapter\Civis.Metropolis.CoreAdapter.csproj" />
+  </ItemGroup>
+</Project>
