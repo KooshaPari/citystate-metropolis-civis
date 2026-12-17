@@ -30,6 +30,7 @@ namespace Civis.Metropolis.PatrolsTests
             Run("FireSupport_RangeMinRangeWconCooldownAmmoAndCounterBattery", TestFireSupportConstraintsAndCounterBattery);
             Run("FireSupport_EndToEndSalvoVsLayeredIadsAndEw", TestFireSupportEndToEndVsIads);
             Run("DefectInjection_PatrolsAndIads_RejectInvalidInputs", TestDefectInjection);
+            Run("PatrolFrameGuard_PausedAndSubMsFramesDoNotThrow", TestPausedAndSubMsFramesDoNotThrow);
 
             Console.WriteLine("SUMMARY: passed=" + _passed + ", failed=" + _failed + ", total=" + (_passed + _failed));
             return _failed == 0 ? 0 : 1;
@@ -625,6 +626,25 @@ namespace Civis.Metropolis.PatrolsTests
                 baseThreatId: 960u);
             Assert(droneSalvo.FireResult.Fired && droneSalvo.InterceptedCount == 1 && droneSalvo.LeakerImpactCount == 1,
                 "CounterUas with 1 munition must intercept 1 loitering munition and let 1 leak.");
+        }
+
+        private static void TestPausedAndSubMsFramesDoNotThrow()
+        {
+            var engine = new LivingPatrolEngine();
+
+            // The engine contract is unchanged: a direct Step(0) must still reject the input.
+            AssertThrows<ArgumentOutOfRangeException>(() => engine.Step(0), "Step(0) must still throw.");
+
+            // The LateUpdate path clamps non-positive/sub-ms deltas to 0 before Step.
+            int pausedMs = (int)0f;
+            int subMs = (int)0.5f;
+            Assert(!PatrolFrameGuard.TryStep(engine, pausedMs), "Paused 0ms frame must skip Step.");
+            Assert(!PatrolFrameGuard.TryStep(engine, subMs), "Sub-ms frame truncating to 0 must skip Step.");
+            Assert(!PatrolFrameGuard.TryStep(engine, -5), "Negative frame must skip Step.");
+            Assert(engine.SimulationTimeMs == 0L, "Skipped frames must not advance simulation time.");
+
+            Assert(PatrolFrameGuard.TryStep(engine, 100), "Positive 100ms frame must advance Step.");
+            Assert(engine.SimulationTimeMs == 100L, "Positive frame must advance simulation time exactly.");
         }
 
         private static void TestDefectInjection()

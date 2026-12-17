@@ -375,7 +375,7 @@ namespace Civis.Metropolis.Mod.HarmonyShims
         /// Civis military parcels (None40..None49) report zero native service cost. Upkeep is
         /// charged deterministically by MaterialEconomyEngine / CivisLedger instead.
         /// </summary>
-        private static bool GetServiceCost_Prefix(LotData __instance, ref int __result)
+        private static bool GetServiceCost_Prefix(LotData __instance, ref float __result)
         {
             if (__instance == null)
             {
@@ -386,7 +386,7 @@ namespace Civis.Metropolis.Mod.HarmonyShims
             {
                 if (IsCivisServiceSlot((ServiceType)__instance.service))
                 {
-                    __result = 0;
+                    __result = 0f;
                     return false;
                 }
             }

@@ -194,7 +194,11 @@ namespace Civis.Metropolis.Mod
             }
 
             float dtMs = Mathf.Clamp(Time.deltaTime * 1000f, 0f, 100f);
-            _patrols.Step((int)dtMs);
+            int stepMs = (int)dtMs;
+            // Paused and sub-ms frames clamp to 0; LivingPatrolEngine.Step requires a
+            // strictly positive delta, so skip those frames instead of throwing from
+            // CivisHotkeyController.LateUpdate every frame.
+            PatrolFrameGuard.TryStep(_patrols, stepMs);
 
             int count = _patrols.EmitRenderTransforms(_transforms);
             if (count <= 0)
