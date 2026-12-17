@@ -1,0 +1,16 @@
+<Project>
+  <PropertyGroup>
+    <_WsiiCoreProjDefault>$(MSBuildThisFileDirectory)..\wsii-netstandard21-wt\src\Wsii.Civis.Core\Wsii.Civis.Core.csproj</_WsiiCoreProjDefault>
+    <_WsiiCoreDllBackup>$(MSBuildThisFileDirectory).mod-backup\previous\lib\Wsii.Civis.Core.dll</_WsiiCoreDllBackup>
+    <_WsiiCoreDllInstalled>$(USERPROFILE)\AppData\LocalLow\Andy Sztark\Citystate Metropolis\Mods\civis.metropolis\lib\Wsii.Civis.Core.dll</_WsiiCoreDllInstalled>
+
+    <WsiiCoreDll Condition="'$(WsiiCoreDll)' == '' and !Exists('$(_WsiiCoreProjDefault)') and Exists('$(_WsiiCoreDllBackup)')">$(_WsiiCoreDllBackup)</WsiiCoreDll>
+    <WsiiCoreDll Condition="'$(WsiiCoreDll)' == '' and !Exists('$(_WsiiCoreProjDefault)') and Exists('$(_WsiiCoreDllInstalled)')">$(_WsiiCoreDllInstalled)</WsiiCoreDll>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(MSBuildProjectName)' != 'Civis.Metropolis.CoreAdapter' and '$(MSBuildProjectName)' != 'SaveCloner' and '$(WsiiCoreDll)' != '' and Exists('$(WsiiCoreDll)') and !Exists('$(_WsiiCoreProjDefault)')">
+    <Reference Include="Wsii.Civis.Core">
+      <HintPath>$(WsiiCoreDll)</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>

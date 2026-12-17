@@ -1,0 +1,317 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace Civis.Metropolis.Mod
+{
+    /// <summary>
+    /// Unified Detached VPIG Building Spawner (P4a).
+    /// Compiles buildings through Citystate Metropolis's native LotBuilding pipeline and registers
+    /// them directly into VPIGBuildingManager + VPIGGroundManager + LotBuildingCollision WITHOUT
+    /// adding them to LotManager.lots (lotIndex = -1 => $0 player budget, 0 utility alerts, 100%
+    /// native GPU-instanced VPIG visuals, LOD0/LOD1 crossfade, glass, doors, and foundations).
+    /// </summary>
+    public static class DetachedVpigLotSpawner
+    {
+        public const float CellSizeMeters = 6f;
+
+        private static readonly string[] ExcludedRuralSetKeywords =
+        {
+            "farm", "forestry", "barn", "silo", "rural", "orchard", "pasture", "greenhouse"
+        };
+
+        private static readonly string[] ExcludedMegaLandmarkPropKeywords =
+        {
+            "parliament", "chateau", "cathedral", "cityhall", "city_hall", "city hall",
+            "centre block", "peace tower", "library of parliament"
+        };
+
+        public static bool IsExcludedRuralSetName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return false;
+            }
+
+            string lower = name.ToLowerInvariant();
+            for (int i = 0; i < ExcludedRuralSetKeywords.Length; i++)
+            {
+                if (lower.Contains(ExcludedRuralSetKeywords[i]))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static bool IsExcludedMegaLandmarkProp(string name, Vector3 size, bool isCoastal)
+        {
+            float maxXZ = Mathf.Max(size.x, size.z);
+            if (maxXZ > 28f || size.y > 22f)
+            {
+                return true;
+            }
+
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return false;
+            }
+
+            string lower = name.ToLowerInvariant();
+            if (!isCoastal && (lower.Contains("pier") || lower.Contains("dock") || lower.Contains("harbor") || lower.Contains("harbour")))
+            {
+                return true;
+            }
+
+            for (int i = 0; i < ExcludedMegaLandmarkPropKeywords.Length; i++)
+            {
+                if (lower.Contains(ExcludedMegaLandmarkPropKeywords[i]))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static int PickVettedSetIndex(BuildingSets family, int seed)
+        {
+            if (family == null || family.lod0Sets == null || family.lod0Sets.Length == 0)
+            {
+                return -1;
+            }
+
+            var vetted = new List<int>(family.lod0Sets.Length);
+            for (int i = 0; i < family.lod0Sets.Length; i++)
+            {
+                Set s = family.lod0Sets[i];
+                if (s == null || s.material == null)
+                {
+                    continue;
+                }
+
+                if (IsExcludedRuralSetName(s.name))
+                {
+                    continue;
+                }
+
+                vetted.Add(i);
+            }
+
+            if (vetted.Count == 0)
+            {
+                return 0;
+            }
+
+            int idx = Mathf.Abs(seed) % vetted.Count;
+            return vetted[idx];
+        }
+
+        public static float SampleMinFootprintGroundY(
+            Vector3 originWorld,
+            Vector3 moveX,
+            Vector3 moveZ,
+            int cols,
+            int rows,
+            out float maxGroundY)
+        {
+            float minY = float.MaxValue;
+            float maxY = float.MinValue;
+
+            for (int x = 0; x < cols; x++)
+            {
+                for (int z = 0; z < rows; z++)
+                {
+                    Vector3 p = originWorld + moveX * x + moveZ * z;
+                    float y = SafeGroundHeight(p.x, p.z);
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+
+            if (minY == float.MaxValue)
+            {
+                minY = SafeGroundHeight(originWorld.x, originWorld.z);
+                maxY = minY;
+            }
+
+            maxGroundY = maxY;
+            return minY;
+        }
+
+        public static LotUnit SpawnDetachedVpigParcel(
+            Transform parent,
+            string name,
+            Vector3 originWorld,
+            Quaternion lotRotation,
+            int cols,
+            int rows,
+            EstateType estate,
+            ServiceType service,
+            byte floorsReal,
+            int preferredSetIndex,
+            byte wallPaletteIndex,
+            bool[,] buildMask = null,
+            bool includeGroundApron = true,
+            float maxAllowedSlopeMeters = 10.5f)
+        {
+            if (Assets._ == null)
+            {
+                return null;
+            }
+
+            cols = Mathf.Clamp(cols, 1, 16);
+            rows = Mathf.Clamp(rows, 1, 16);
+            floorsReal = (byte)Mathf.Clamp(floorsReal, 1, 18);
+
+            Vector3 moveX = lotRotation * Vector3.right * CellSizeMeters;
+            Vector3 moveZ = lotRotation * Vector3.forward * CellSizeMeters;
+            float baseY = SampleMinFootprintGroundY(originWorld, moveX, moveZ, cols, rows, out float maxGroundY);
+            if (maxAllowedSlopeMeters > 0f && (maxGroundY - baseY) > maxAllowedSlopeMeters)
+            {
+                return null;
+            }
+
+            Vector3 groundedOrigin = new Vector3(originWorld.x, baseY, originWorld.z);
+            var go = new GameObject(string.IsNullOrWhiteSpace(name) ? "CivisDetachedVpigLot" : name);
+            if (parent != null)
+            {
+                go.transform.SetParent(parent, false);
+            }
+
+            go.transform.SetPositionAndRotation(groundedOrigin, lotRotation);
+            go.layer = 8;
+
+            try
+            {
+                var lu = go.AddComponent<LotUnit>();
+                lu.CreateSubParents();
+
+                var ld = new LotData
+                {
+                    lotIndex = -1, // NEVER in LotManager.lots
+                    state = LotState.Built,
+                    estate = (byte)estate,
+                    service = (byte)service,
+                    floorsReal = floorsReal,
+                    zoningMinFloors = floorsReal,
+                    zoningMaxFloors = floorsReal,
+                    xSize = cols,
+                    zSize = rows,
+                    lotRotation = lotRotation,
+                    moveX = moveX,
+                    moveZ = moveZ,
+                    height = baseY,
+                    houseRise = 0f,
+                    center = groundedOrigin + moveX * ((cols - 1) * 0.5f) + moveZ * ((rows - 1) * 0.5f),
+                    grid = new LotTile[cols, rows],
+                    set = new byte[12],
+                    booleans = new bool[12],
+                    colors = new (byte, byte)[5]
+                    {
+                        (wallPaletteIndex, byte.MaxValue),
+                        (byte.MaxValue, byte.MaxValue),
+                        (wallPaletteIndex, byte.MaxValue),
+                        (byte.MaxValue, byte.MaxValue),
+                        (byte.MaxValue, byte.MaxValue)
+                    }
+                };
+
+                for (int x = 0; x < cols; x++)
+                {
+                    for (int z = 0; z < rows; z++)
+                    {
+                        Vector3 cellPos = groundedOrigin + moveX * x + moveZ * z;
+                        cellPos.y = baseY;
+                        var tile = new LotTile((sbyte)x, (sbyte)z, cellPos);
+                        bool isBldg = buildMask == null || buildMask[x, z];
+                        tile.type = isBldg ? (byte)TileType.Building : (byte)TileType.Free;
+                        tile.level = isBldg ? (byte)2 : (byte)0;
+                        ld.grid[x, z] = tile;
+                    }
+                }
+
+                lu.data = ld;
+
+                LotBuilding lb = LotManager.building ?? new LotBuilding();
+                lb.UpdateAllTileShapes(lu);
+                if (lu.isHouse || lu.rci == RCI.S)
+                {
+                    lb.SetBuildingEntrance(lu);
+                }
+
+                var styleSeed = new Vector2Int(Mathf.RoundToInt(groundedOrigin.x), Mathf.RoundToInt(groundedOrigin.z));
+                lb.PickStyles(lu, styleSeed);
+
+                BuildingSets fam = Assets._.GetBuildingSets(lu);
+                if (fam != null && fam.lod0Sets != null && fam.lod0Sets.Length > 0)
+                {
+                    int chosenIdx = preferredSetIndex >= 0 && preferredSetIndex < fam.lod0Sets.Length
+                        ? preferredSetIndex
+                        : PickVettedSetIndex(fam, styleSeed.x * 31 + styleSeed.y);
+
+                    if (chosenIdx >= 0 && chosenIdx < fam.lod0Sets.Length)
+                    {
+                        lu.data.set[0] = (byte)chosenIdx;
+                        lu.data.buildingSetID = SGModBuilding.GetID(fam, chosenIdx);
+                    }
+                }
+
+                lu.data.blockData = lb.BlockDataOf(lu);
+                if (lu.data.blockData == null || lu.data.blockData.Length == 0)
+                {
+                    UnityEngine.Object.Destroy(go);
+                    return null;
+                }
+
+                ColorManager.PickFacadeColors(lu);
+
+                VPIGBuildingManager.RegisterLot(lu);
+                if (includeGroundApron)
+                {
+                    VPIGGroundManager.RegisterLot(lu);
+                }
+
+                LotBuildingCollision.Build(lu);
+                return lu;
+            }
+            catch
+            {
+                try { UnityEngine.Object.Destroy(go); } catch { }
+                return null;
+            }
+        }
+
+        public static void UnregisterAndDestroy(LotUnit lu)
+        {
+            if (lu == null)
+            {
+                return;
+            }
+
+            try { VPIGBuildingManager.UnregisterLot(lu); } catch { }
+            try { LotBuildingCollision.Clear(lu); } catch { }
+            try
+            {
+                if (lu.gameObject != null)
+                {
+                    UnityEngine.Object.Destroy(lu.gameObject);
+                }
+            }
+            catch { }
+        }
+
+        private static float SafeGroundHeight(float x, float z)
+        {
+            try
+            {
+                return SGModEdit.GroundHeight(new Vector3(x, 0f, z));
+            }
+            catch
+            {
+                return 40f;
+            }
+        }
+    }
+}

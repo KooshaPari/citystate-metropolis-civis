@@ -47,6 +47,19 @@ namespace Civis.Metropolis.Tests
             // 5. CoreSelfCheck tests
             Run("CoreSelfCheck_AllFiveSubsystemsPass", TestCoreSelfCheck);
 
+            // 6. Phase M1 Living World, Territory Overlay & Persistence tests
+            Run("LivingWorld_NewWorldSeedsNeutralPolities_VanillaAndMeridian", () => TestLivingWorldSeedingVanillaAndMeridian(repoRoot));
+            Run("LivingWorld_1000DayPeacefulCoexistence_ZeroSpontaneousWars", () => TestLivingWorld1000DayPeacefulCoexistence(repoRoot));
+            Run("LivingWorld_WorldBoxGodControls_SpawnPaintWhisperPeaceRebellion", () => TestLivingWorldGodControls(repoRoot));
+            Run("LivingWorld_TreatyLifecycle_TradeAndNonAggression", () => TestLivingWorldTreatyLifecycle(repoRoot));
+            Run("TerritoryOverlayBuilder_EmitsOnlyOuterBorderSegments_AndCorrectMarkers", TestTerritoryOverlayBuilderOuterBordersAndMarkers);
+            Run("SaveCodec_M1FullPolityAndGodSettingsRoundTrip_ExactChecksumMatch", () => TestSaveCodecM1RoundTrip(repoRoot));
+            Run("SaveCodec_M0ToM1BackwardCompatibility_UnknownKeySkip", TestSaveCodecM0ToM1BackwardCompatibility);
+            Run("DefectInjection_LivingWorld_InvalidPolityAndOutOfBoundsRejected", () => TestLivingWorldDefectInjection(repoRoot));
+
+            // 7. Phase M1.5 Playtest Upgrade tests (Territory Gate, Auto-Claim, Map Modes, AI Development, Persistence)
+            M15Tests.RegisterAll(Run, repoRoot);
+
             Console.WriteLine("SUMMARY: passed=" + _passed + ", failed=" + _failed + ", total=" + (_passed + _failed));
             return _failed == 0 ? 0 : 1;
         }
@@ -562,6 +575,458 @@ namespace Civis.Metropolis.Tests
             Assert(report.Passed, "CoreSelfCheck failed: " + report.SummaryLine);
             Assert(report.ChecksPassed == 5 && report.ChecksTotal == 5, "Expected 5/5 CoreSelfCheck items");
             Assert(!string.IsNullOrWhiteSpace(report.CoreAssemblyVersion), "Expected CoreAssemblyVersion");
+        }
+
+        // =========================================================================
+        // Phase M1 Living World, Territory Overlay & Persistence Tests
+        // =========================================================================
+
+        private static void TestLivingWorldSeedingVanillaAndMeridian(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+
+            MapBoundsSnapshot vanillaBounds = MapBoundsSnapshot.FromTerrainTiles(BuildSquareGridTiles(16, 512f), 16);
+            MapBoundsSnapshot meridianBounds = MapBoundsSnapshot.FromTerrainTiles(BuildSquareGridTiles(54, 512f), 54);
+
+            foreach (MapBoundsSnapshot bounds in new[] { vanillaBounds, meridianBounds })
+            {
+                var ctrl = new LivingWorldController();
+                ctrl.InitializeNewWorld(bounds, pack, seed: 20261213UL, cityId: "seed-check");
+
+                Assert(ctrl.IsInitialized, "Controller must be initialized");
+                Assert(!ctrl.World.Polities.ContainsKey(0), "PolityId 0 must stay reserved for neutral/unclaimed");
+                Assert(ctrl.World.Polities.ContainsKey(LivingWorldController.PlayerPolityId), "Player polity (id=1) must exist");
+                Assert(ctrl.World.Polities.Count == 1 + pack.PolityArchetypes.Count,
+                    "Expected Player + all pack polities, got " + ctrl.World.Polities.Count);
+
+                PolityState player = ctrl.World.Polities[LivingWorldController.PlayerPolityId];
+                Assert(player.Type == PolityType.Player, "Polity 1 must be Player");
+                Assert(ctrl.World.Sites.TryGetValue(player.HqSiteId, out BaseSiteState playerHq), "Player HQ site must exist");
+                Assert(playerHq.Type == SiteType.MainHQ, "Player HQ must be MainHQ");
+
+                TileCoord expectedOrigin = ctrl.Grid.WorldToTile(new Vec3(0f, 0f, 0f));
+                Assert(playerHq.Tile.Equals(expectedOrigin), "Player HQ must sit on origin tile " + expectedOrigin);
+                Assert(player.OwnedTiles.Count >= 5, "Player must have initial cluster around origin");
+
+                // Ensure zero tile overlaps and all neighbors sit on outer perimeter with neutral/cooperative relations
+                var claimedTiles = new HashSet<TileCoord>();
+                foreach (PolityState p in ctrl.World.Polities.Values)
+                {
+                    Assert(ctrl.World.Sites.TryGetValue(p.HqSiteId, out BaseSiteState hq), "Polity " + p.PolityId + " missing HQ");
+                    Assert(hq.Type == SiteType.MainHQ, "Neutral neighbor HQ must be MainHQ");
+                    Assert(ctrl.IsTileInBounds(hq.Tile), "HQ tile must be in bounds");
+
+                    if (p.PolityId != LivingWorldController.PlayerPolityId)
+                    {
+                        int distFromOrigin = TileGrid.ChebyshevDistance(hq.Tile, expectedOrigin);
+                        Assert(distFromOrigin >= ctrl.Grid.GridDimension / 3,
+                            "Neighbor HQ " + hq.Tile + " must lie on outer perimeter (dist=" + distFromOrigin + ")");
+
+                        DiplomaticRelationState rel = ctrl.World.GetOrCreateRelation(LivingWorldController.PlayerPolityId, p.PolityId);
+                        Assert(rel.State == DiplomaticState.Cooperative, "Neighbor must start peaceful/neutral (Cooperative)");
+                    }
+
+                    foreach (TileCoord tile in p.OwnedTiles)
+                    {
+                        Assert(ctrl.IsTileInBounds(tile), "Owned tile out of bounds: " + tile);
+                        Assert(claimedTiles.Add(tile), "Tile overlap detected at " + tile);
+                    }
+                }
+
+                ctrl.World.AssertAllInvariants();
+            }
+        }
+
+        private static void TestLivingWorld1000DayPeacefulCoexistence(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            MapBoundsSnapshot vanillaBounds = MapBoundsSnapshot.VanillaFallback();
+
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(vanillaBounds, pack, seed: 424242UL, cityId: "peaceful-1000");
+
+            for (int day = 0; day < 1000; day++)
+            {
+                DiplomacyTickSummary summary = ctrl.AdvanceDay();
+                Assert(summary.EscalationsTriggered == 0, "Zero spontaneous escalations allowed on day " + (day + 1));
+            }
+
+            Assert(ctrl.DayCount == 1000, "Expected DayCount == 1000, got " + ctrl.DayCount);
+            Assert(ctrl.World.CurrentTick == 1000L * CivisConstants.DiplomacyCadenceTicks, "Expected 240,000 ticks");
+
+            foreach (DiplomaticRelationState rel in ctrl.World.Relations.Values)
+            {
+                Assert(rel.State == DiplomaticState.Cooperative,
+                    "Expected peaceful Cooperative coexistence after 1000 days for pair " + rel.Pair + ", got " + rel.State);
+                Assert(rel.BorderTensionMilli == 0, "Expected zero tension after 1000 peaceful days");
+            }
+
+            ctrl.World.AssertAllInvariants();
+        }
+
+        private static void TestLivingWorldGodControls(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 99UL, cityId: "god-controls");
+
+            // 1. SpawnPolity (neutral + raider)
+            PolityState spawned = ctrl.SpawnPolity("Citadel Republic", "polity.civic_league", new TileCoord(4, 4), isRaider: false);
+            Assert(spawned.PolityId > 1 && spawned.Type == PolityType.Lord, "Expected neutral Lord polity");
+            Assert(ctrl.GetTileOwner(new TileCoord(4, 4)) == spawned.PolityId, "Expected tile owned by spawned polity");
+
+            PolityState raider = ctrl.SpawnPolity("Ash Marauders", null, new TileCoord(12, 12), isRaider: true);
+            Assert(raider.Type == PolityType.Raider, "Expected Raider polity");
+            Assert(ctrl.World.Sites[raider.HqSiteId].Type == SiteType.RaiderCamp, "Expected RaiderCamp HQ");
+
+            // 2. SpawnSite
+            BaseSiteState fob = ctrl.SpawnSite(LivingWorldController.PlayerPolityId, SiteType.FOB, new TileCoord(6, 8));
+            Assert(fob.Type == SiteType.FOB && fob.OwnerPolityId == LivingWorldController.PlayerPolityId, "Expected Player FOB");
+            Assert(ctrl.GetSiteAtTile(new TileCoord(6, 8))?.SiteId == fob.SiteId, "Expected site lookup match");
+
+            // 3. PaintTile (claim + unclaim via 0)
+            var paintTarget = new TileCoord(5, 5);
+            ctrl.PaintTile(paintTarget, spawned.PolityId);
+            Assert(ctrl.GetTileOwner(paintTarget) == spawned.PolityId, "Expected tile painted to spawned polity");
+            ctrl.PaintTile(paintTarget, LivingWorldController.NeutralOwnerId);
+            Assert(ctrl.GetTileOwner(paintTarget) == LivingWorldController.NeutralOwnerId, "Expected tile unclaimed to 0");
+
+            // 4. WhisperOfWar -> ActiveConflict
+            DiplomaticRelationState warRel = ctrl.WhisperOfWar(LivingWorldController.PlayerPolityId, spawned.PolityId);
+            Assert(warRel.State == DiplomaticState.ActiveConflict, "WhisperOfWar must enter ActiveConflict");
+            Assert(warRel.ActiveCasusBelli == CasusBelli.GodIntervention, "Expected GodIntervention CasusBelli");
+
+            // 5. ForcePeace -> Cooperative + Peace treaty
+            DiplomaticRelationState peaceRel = ctrl.ForcePeace(LivingWorldController.PlayerPolityId, spawned.PolityId);
+            Assert(peaceRel.State == DiplomaticState.Cooperative, "ForcePeace must restore Cooperative");
+            Assert(peaceRel.BorderTensionMilli == 0, "ForcePeace must clear tension");
+
+            // 6. TriggerRebellion on non-HQ tile
+            var rebelSeedTile = new TileCoord(4, 5);
+            ctrl.PaintTile(rebelSeedTile, spawned.PolityId);
+            PolityState rebel = ctrl.TriggerRebellion(spawned.PolityId, rebelSeedTile);
+            Assert(rebel.Type == PolityType.LocalFaction, "Expected LocalFaction rebel polity");
+            Assert(ctrl.GetTileOwner(rebelSeedTile) == rebel.PolityId, "Rebel must own seed tile");
+            DiplomaticRelationState rebelWar = ctrl.World.GetOrCreateRelation(spawned.PolityId, rebel.PolityId);
+            Assert(rebelWar.State == DiplomaticState.ActiveConflict, "Rebel must be at war with former overlord");
+
+            // 7. ApplySandboxSettings
+            ctrl.ApplySandboxSettings(new GodSandboxSettings
+            {
+                AiAutonomyEnabled = false,
+                AggressionLevel = 80,
+                GodInfiniteSupply = true,
+                OverlayVisible = false
+            });
+            Assert((spawned.Flags & PolityFlags.AiEnabled) == 0, "AI autonomy disable must clear AiEnabled");
+            Assert((spawned.Flags & PolityFlags.InfiniteSupply) != 0, "GodInfiniteSupply must set InfiniteSupply");
+            Assert(spawned.AggressionBp == 8000, "AggressionLevel 80 must map cleanly to 8000 bp");
+            Assert(!ctrl.SandboxSettings.OverlayVisible, "OverlayVisible must update");
+
+            ctrl.World.AssertAllInvariants();
+        }
+
+        private static void TestLivingWorldTreatyLifecycle(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 777UL, cityId: "treaty-lifecycle");
+
+            uint neighborId = 2;
+            Assert(ctrl.World.Polities.ContainsKey(neighborId), "Expected neighbor polity id=2");
+
+            TreatyRecord trade = ctrl.SignTreaty(LivingWorldController.PlayerPolityId, neighborId, TreatyType.Trade, durationDays: 5);
+            TreatyRecord nap = ctrl.SignTreaty(LivingWorldController.PlayerPolityId, neighborId, TreatyType.NonAggression, durationDays: 15);
+            Assert(trade != null && trade.Status == TreatyStatus.Active, "Trade treaty must be active");
+            Assert(nap != null && nap.Status == TreatyStatus.Active, "NonAggression treaty must be active");
+
+            // Advance 4 days -> Trade still active and boosts standing
+            for (int d = 0; d < 4; d++)
+            {
+                ctrl.AdvanceDay();
+            }
+
+            DiplomaticRelationState rel = ctrl.World.GetOrCreateRelation(LivingWorldController.PlayerPolityId, neighborId);
+            Assert(rel.Standing > 0, "Active Trade treaty must improve standing (got " + rel.Standing + ")");
+            Assert(trade.Status == TreatyStatus.Active, "Trade treaty should still be active on day 4");
+
+            // Advance day 5 -> Trade expires, NonAggression stays active
+            ctrl.AdvanceDay();
+            Assert(trade.Status == TreatyStatus.Expired, "Trade treaty must expire on day 5");
+            Assert(nap.Status == TreatyStatus.Active, "NonAggression treaty must still be active on day 5");
+
+            // Breaking active NonAggression via WhisperOfWar marks it Broken and imposes standing penalty
+            int standingBefore = rel.Standing;
+            ctrl.WhisperOfWar(LivingWorldController.PlayerPolityId, neighborId);
+            Assert(nap.Status == TreatyStatus.Broken, "Declaring war must break active NonAggression treaty");
+            Assert(rel.Standing < standingBefore, "Breaking NonAggression must penalize standing");
+        }
+
+        private static void TestTerritoryOverlayBuilderOuterBordersAndMarkers()
+        {
+            var grid = new TileGrid(8192f, 16);
+            var world = new CivisWorldState
+            {
+                WorldSizeMeters = 8192f,
+                GridDimension = 16
+            };
+            world.Polities.Clear();
+            world.Sites.Clear();
+            world.Relations.Clear();
+            world.Ledger.Clear();
+
+            // Player (id=1): 2x2 contiguous block at (8,8), (9,8), (8,9), (9,9) -> MUST emit exactly 8 outer segments (0 interior!)
+            var player = new PolityState
+            {
+                PolityId = 1,
+                Name = "Player Metropolis",
+                Type = PolityType.Player,
+                HqSiteId = 101,
+                ColorHex = "#2563EB"
+            };
+            player.OwnedTiles.Add(new TileCoord(8, 8));
+            player.OwnedTiles.Add(new TileCoord(9, 8));
+            player.OwnedTiles.Add(new TileCoord(8, 9));
+            player.OwnedTiles.Add(new TileCoord(9, 9));
+            world.Polities[1] = player;
+
+            // Neighbor (id=2): single tile at (2, 2) -> MUST emit exactly 4 outer segments
+            var neighbor = new PolityState
+            {
+                PolityId = 2,
+                Name = "Aurelia",
+                Type = PolityType.Lord,
+                HqSiteId = 102,
+                ColorHex = "#2C7A7B"
+            };
+            neighbor.OwnedTiles.Add(new TileCoord(2, 2));
+            world.Polities[2] = neighbor;
+
+            world.Sites[101] = new BaseSiteState
+            {
+                SiteId = 101,
+                Name = "Player HQ",
+                Type = SiteType.MainHQ,
+                OwnerPolityId = 1,
+                Tile = new TileCoord(8, 8),
+                WorldPosition = grid.TileToWorldCenter(new TileCoord(8, 8))
+            };
+            world.Sites[102] = new BaseSiteState
+            {
+                SiteId = 102,
+                Name = "Aurelia HQ",
+                Type = SiteType.MainHQ,
+                OwnerPolityId = 2,
+                Tile = new TileCoord(2, 2),
+                WorldPosition = grid.TileToWorldCenter(new TileCoord(2, 2))
+            };
+            world.Sites[103] = new BaseSiteState
+            {
+                SiteId = 103,
+                Name = "Forward FOB",
+                Type = SiteType.FOB,
+                OwnerPolityId = 1,
+                Tile = new TileCoord(9, 9),
+                WorldPosition = grid.TileToWorldCenter(new TileCoord(9, 9))
+            };
+
+            DiplomaticRelationState rel = world.GetOrCreateRelation(1, 2);
+            rel.State = DiplomaticState.Strained;
+
+            TerritoryOverlaySnapshot snap = TerritoryOverlayBuilder.Build(world, grid, playerPolityId: 1, borderInsetMeters: 0f);
+
+            int playerBorders = 0;
+            int neighborBorders = 0;
+            foreach (BorderSegment seg in snap.BorderSegments)
+            {
+                if (seg.PolityId == 1) playerBorders++;
+                if (seg.PolityId == 2) neighborBorders++;
+            }
+
+            Assert(playerBorders == 8, "2x2 block must emit exactly 8 outer border segments (zero interior), got " + playerBorders);
+            Assert(neighborBorders == 4, "1x1 tile must emit exactly 4 outer border segments, got " + neighborBorders);
+            Assert(snap.BorderSegments.Count == 12, "Total outer border segments expected 12, got " + snap.BorderSegments.Count);
+
+            Assert(snap.SiteMarkers.Count == 3, "Expected 3 site markers");
+            Assert(snap.SiteMarkers[0].SiteType == SiteType.MainHQ && snap.SiteMarkers[0].Label.Contains("[HQ]"), "Expected HQ marker");
+            Assert(snap.SiteMarkers[2].SiteType == SiteType.FOB && snap.SiteMarkers[2].Label.Contains("[FOB]"), "Expected FOB marker");
+
+            Assert(snap.PolityLabels.Count == 2, "Expected 2 polity labels");
+            PolityLabel pLabel = snap.PolityLabels[0];
+            PolityLabel nLabel = snap.PolityLabels[1];
+            Assert(pLabel.IsPlayer && pLabel.TileCount == 4 && pLabel.SiteCount == 2, "Unexpected Player label stats");
+            Assert(!nLabel.IsPlayer && nLabel.TileCount == 1 && nLabel.RelationToPlayer == DiplomaticState.Strained,
+                "Expected neighbor label to report Strained relation");
+        }
+
+        private static void TestSaveCodecM1RoundTrip(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            MapBoundsSnapshot meridian = MapBoundsSnapshot.FromTerrainTiles(BuildSquareGridTiles(54, 512f), 54);
+
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(meridian, pack, seed: 1337UL, cityId: "meridian-m1-roundtrip");
+
+            PolityState spawned = ctrl.SpawnPolity("Meridian Freeholders", null, new TileCoord(10, 40), isRaider: false);
+            ctrl.SpawnSite(LivingWorldController.PlayerPolityId, SiteType.Airfield, new TileCoord(26, 27));
+            ctrl.PaintTile(new TileCoord(11, 40), spawned.PolityId);
+            ctrl.SignTreaty(LivingWorldController.PlayerPolityId, 2, TreatyType.Trade, durationDays: 30);
+            ctrl.WhisperOfWar(LivingWorldController.PlayerPolityId, spawned.PolityId);
+            ctrl.AdvanceDay();
+            ctrl.AdvanceDay();
+
+            var customSandbox = new GodSandboxSettings
+            {
+                AiAutonomyEnabled = false,
+                AggressionLevel = 73,
+                GodInfiniteSupply = true,
+                OverlayVisible = false
+            };
+            ctrl.ApplySandboxSettings(customSandbox);
+
+            string expectedChecksum = KeyedSerializer.WorldChecksum(ctrl.World);
+            var envelope = new CivisMetropolisSaveEnvelope
+            {
+                ModVersion = "0.2.0",
+                ActivePackId = pack.PackId,
+                MapWorldSizeMeters = meridian.WorldSizeMeters,
+                MapGridDimension = ctrl.Grid.GridDimension,
+                MapIsExtended = meridian.IsExtendedMap,
+                MapBounds = meridian,
+                GodSandbox = ctrl.SandboxSettings.Clone(),
+                World = ctrl.World
+            };
+
+            byte[] payload = CivisMetropolisSaveCodec.Serialize(envelope);
+            CivisMetropolisSaveEnvelope restored = CivisMetropolisSaveCodec.Deserialize(payload, CivisSaveLoadOptions.StrictTest());
+
+            Assert(KeyedSerializer.ChecksumsMatch(expectedChecksum, restored.WorldChecksum), "Exact M1 world checksum match required");
+            Assert(restored.GodSandbox.ValueEquals(customSandbox), "GodSandboxSettings round-trip mismatch");
+            Assert(restored.MapBounds != null && restored.MapBounds.IsExtendedMap && restored.MapBounds.TerrainsPerRow == 54,
+                "Restored Meridian MapBoundsSnapshot mismatch");
+            Assert(restored.World.Polities.Count == ctrl.World.Polities.Count, "Polity count mismatch after round-trip");
+            Assert(restored.World.Sites.Count == ctrl.World.Sites.Count, "Site count mismatch after round-trip");
+
+            var reattached = new LivingWorldController();
+            reattached.AttachExistingWorld(restored.World, restored.MapBounds, pack, restored.GodSandbox);
+            Assert(reattached.DayCount == 2, "Reattached DayCount mismatch");
+            Assert(reattached.SandboxSettings.AggressionLevel == 73, "Reattached AggressionLevel mismatch");
+            reattached.World.AssertAllInvariants();
+        }
+
+        private static void TestSaveCodecM0ToM1BackwardCompatibility()
+        {
+            CivisWorldState m0World = BuildSampleWorld();
+            string expectedChecksum = KeyedSerializer.WorldChecksum(m0World);
+
+            // 1. Legacy M0 payload omitting god_sandbox and map_bounds blocks entirely
+            byte[] m0Payload = BuildCustomEnvelopeBytes(h =>
+            {
+                h.WriteInt32(CivisMetropolisSaveCodec.FormatVersionKey, 1);
+                h.WriteString("mod_version", "0.1.0");
+                h.WriteString("core_commit_sha", CoreSelfCheck.PinnedCoreCommitSha);
+                h.WriteString("active_pack_id", "modern-default");
+                h.WriteFloat32("map_world_size_m", 8192f);
+                h.WriteInt32("map_grid_dim", 16);
+                h.WriteBool("map_is_extended", false);
+                h.WriteString("saved_utc", "2026-12-13T00:00:00Z");
+                h.WriteString("world_checksum", expectedChecksum);
+            }, m0World);
+
+            CivisMetropolisSaveEnvelope loadedM0 = CivisMetropolisSaveCodec.Deserialize(m0Payload, CivisSaveLoadOptions.Production());
+            Assert(KeyedSerializer.ChecksumsMatch(expectedChecksum, loadedM0.WorldChecksum), "M0 save checksum must match");
+            Assert(loadedM0.GodSandbox != null && loadedM0.GodSandbox.AiAutonomyEnabled && loadedM0.GodSandbox.OverlayVisible,
+                "M0 save must default GodSandboxSettings cleanly");
+            Assert(loadedM0.MapBounds != null && loadedM0.MapBounds.TerrainsPerRow == 16,
+                "M0 save must reconstruct MapBoundsSnapshot from header");
+
+            // 2. Future M2 payload with extra unknown keys inside header AND inside god_sandbox block
+            byte[] futurePayload = BuildCustomEnvelopeBytes(h =>
+            {
+                h.WriteInt32(CivisMetropolisSaveCodec.FormatVersionKey, 1);
+                h.WriteString("mod_version", "0.9.0");
+                h.WriteString("core_commit_sha", CoreSelfCheck.PinnedCoreCommitSha);
+                h.WriteString("active_pack_id", "modern-default");
+                h.WriteFloat32("map_world_size_m", 27648f);
+                h.WriteInt32("map_grid_dim", 54);
+                h.WriteBool("map_is_extended", true);
+                h.WriteString("saved_utc", "2026-12-13T00:00:00Z");
+                h.WriteString("world_checksum", expectedChecksum);
+                h.WriteString("future_m2_logistics_tag", "skip-me");
+                h.WriteBlock("god_sandbox", gs =>
+                {
+                    gs.WriteBool("ai_autonomy_enabled", false);
+                    gs.WriteInt32("aggression_level", 60);
+                    gs.WriteBool("god_infinite_supply", true);
+                    gs.WriteBool("overlay_visible", false);
+                    gs.WriteString("future_god_power_v2", "meteor_shower_disabled");
+                });
+            }, m0World);
+
+            CivisMetropolisSaveEnvelope loadedFuture = CivisMetropolisSaveCodec.Deserialize(futurePayload, CivisSaveLoadOptions.Production());
+            Assert(!loadedFuture.GodSandbox.AiAutonomyEnabled && loadedFuture.GodSandbox.AggressionLevel == 60
+                && loadedFuture.GodSandbox.GodInfiniteSupply && !loadedFuture.GodSandbox.OverlayVisible,
+                "Future payload with unknown keys must still restore known GodSandboxSettings");
+        }
+
+        private static void TestLivingWorldDefectInjection(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 555UL, cityId: "defects");
+
+            // Out-of-bounds tiles rejected
+            AssertThrows<ArgumentOutOfRangeException>(
+                () => ctrl.SpawnPolity("OOB", null, new TileCoord(-1, 0)),
+                "Negative X tile in SpawnPolity must be rejected");
+            AssertThrows<ArgumentOutOfRangeException>(
+                () => ctrl.SpawnPolity("OOB", null, new TileCoord(16, 0)),
+                "X >= GridDimension in SpawnPolity must be rejected");
+            AssertThrows<ArgumentOutOfRangeException>(
+                () => ctrl.SpawnSite(LivingWorldController.PlayerPolityId, SiteType.FOB, new TileCoord(0, 16)),
+                "Y >= GridDimension in SpawnSite must be rejected");
+            AssertThrows<ArgumentOutOfRangeException>(
+                () => ctrl.PaintTile(new TileCoord(0, -1), LivingWorldController.PlayerPolityId),
+                "Negative Y in PaintTile must be rejected");
+            AssertThrows<ArgumentOutOfRangeException>(
+                () => ctrl.TriggerRebellion(LivingWorldController.PlayerPolityId, new TileCoord(99, 99)),
+                "Out-of-bounds tile in TriggerRebellion must be rejected");
+
+            // Invalid polity IDs rejected
+            AssertThrows<ArgumentException>(
+                () => ctrl.SpawnSite(9999, SiteType.FOB, new TileCoord(5, 5)),
+                "Unknown polity in SpawnSite must be rejected");
+            AssertThrows<ArgumentException>(
+                () => ctrl.SpawnSite(0, SiteType.FOB, new TileCoord(5, 5)),
+                "Neutral id=0 in SpawnSite must be rejected");
+            AssertThrows<ArgumentException>(
+                () => ctrl.PaintTile(new TileCoord(5, 5), 9999),
+                "Unknown polity in PaintTile must be rejected");
+            AssertThrows<ArgumentException>(
+                () => ctrl.WhisperOfWar(1, 9999),
+                "Unknown target polity in WhisperOfWar must be rejected");
+            AssertThrows<ArgumentException>(
+                () => ctrl.WhisperOfWar(1, 1),
+                "Self-war in WhisperOfWar must be rejected");
+            AssertThrows<ArgumentException>(
+                () => ctrl.ForcePeace(1, 1),
+                "Self-peace in ForcePeace must be rejected");
+            AssertThrows<ArgumentException>(
+                () => ctrl.SignTreaty(1, 9999, TreatyType.Trade),
+                "Unknown polity in SignTreaty must be rejected");
+            AssertThrows<ArgumentException>(
+                () => ctrl.SignTreaty(1, 1, TreatyType.Trade),
+                "Self-treaty in SignTreaty must be rejected");
+            AssertThrows<ArgumentOutOfRangeException>(
+                () => ctrl.SignTreaty(1, 2, TreatyType.Trade, durationDays: -5),
+                "Negative duration in SignTreaty must be rejected");
+
+            // Rebellion directly on MainHQ tile rejected
+            PolityState player = ctrl.World.Polities[LivingWorldController.PlayerPolityId];
+            TileCoord playerHqTile = ctrl.World.Sites[player.HqSiteId].Tile;
+            AssertThrows<InvalidOperationException>(
+                () => ctrl.TriggerRebellion(LivingWorldController.PlayerPolityId, playerHqTile),
+                "Rebellion directly on MainHQ tile must be rejected");
         }
     }
 }

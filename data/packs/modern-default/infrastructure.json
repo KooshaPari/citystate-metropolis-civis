@@ -1,0 +1,336 @@
+{
+  "packId": "modern-default",
+  "schemaVersion": 1,
+  "structures": [
+    {
+      "id": "CommandHq",
+      "displayName": "Polity Command HQ",
+      "role": "CivicAdmin",
+      "techTier": 1,
+      "buildCostMinor": 500000,
+      "buildDays": 5,
+      "upkeepMinorPerDay": 1200,
+      "manpowerRequired": 40,
+      "requiresCoast": false,
+      "footprintMeters": 48,
+      "preferredStructureStyle": "civic_hq",
+      "unlockedUnitRoles": [],
+      "inputsPerDay": {
+        "PowerReserve": 2
+      },
+      "outputsPerDay": {
+        "Food": 6,
+        "Fuel": 4
+      },
+      "detectionRadiusMeters": 2500,
+      "defenseRadiusMeters": 1200,
+      "housingCapacity": 120,
+      "storageCapacityKg": 250000,
+      "taxBaseMinorPerDay": 18000
+    },
+    {
+      "id": "CivilianDistrict",
+      "displayName": "Civilian Residential District",
+      "role": "Housing",
+      "techTier": 1,
+      "buildCostMinor": 300000,
+      "buildDays": 4,
+      "upkeepMinorPerDay": 800,
+      "manpowerRequired": 20,
+      "requiresCoast": false,
+      "footprintMeters": 64,
+      "preferredStructureStyle": "residential_block",
+      "unlockedUnitRoles": [],
+      "inputsPerDay": {
+        "Food": 4,
+        "PowerReserve": 2
+      },
+      "outputsPerDay": {
+        "Food": 10
+      },
+      "detectionRadiusMeters": 0,
+      "defenseRadiusMeters": 0,
+      "housingCapacity": 400,
+      "storageCapacityKg": 50000,
+      "taxBaseMinorPerDay": 24000
+    },
+    {
+      "id": "PowerIndustrialYard",
+      "displayName": "Power & Industrial Yard",
+      "role": "Industry",
+      "techTier": 1,
+      "buildCostMinor": 420000,
+      "buildDays": 5,
+      "upkeepMinorPerDay": 1500,
+      "manpowerRequired": 80,
+      "requiresCoast": false,
+      "footprintMeters": 56,
+      "preferredStructureStyle": "industrial_plant",
+      "unlockedUnitRoles": [],
+      "inputsPerDay": {
+        "Food": 2
+      },
+      "outputsPerDay": {
+        "SteelParts": 14,
+        "PowerReserve": 24,
+        "Fuel": 8
+      },
+      "detectionRadiusMeters": 0,
+      "defenseRadiusMeters": 0,
+      "housingCapacity": 0,
+      "storageCapacityKg": 120000,
+      "taxBaseMinorPerDay": 6000
+    },
+    {
+      "id": "SupplyDepot",
+      "displayName": "Regional Supply Depot",
+      "role": "Logistics",
+      "techTier": 1,
+      "buildCostMinor": 280000,
+      "buildDays": 3,
+      "upkeepMinorPerDay": 900,
+      "manpowerRequired": 35,
+      "requiresCoast": false,
+      "footprintMeters": 48,
+      "preferredStructureStyle": "warehouse_yard",
+      "unlockedUnitRoles": [
+        "logistics"
+      ],
+      "inputsPerDay": {
+        "PowerReserve": 2
+      },
+      "outputsPerDay": {
+        "Fuel": 4
+      },
+      "detectionRadiusMeters": 0,
+      "defenseRadiusMeters": 400,
+      "housingCapacity": 0,
+      "storageCapacityKg": 800000,
+      "taxBaseMinorPerDay": 0
+    },
+    {
+      "id": "Barracks",
+      "displayName": "Garrison Barracks",
+      "role": "InfantryTraining",
+      "techTier": 2,
+      "buildCostMinor": 380000,
+      "buildDays": 4,
+      "upkeepMinorPerDay": 1800,
+      "manpowerRequired": 60,
+      "requiresCoast": false,
+      "footprintMeters": 44,
+      "preferredStructureStyle": "barracks_compound",
+      "unlockedUnitRoles": [
+        "infantry",
+        "garrison"
+      ],
+      "inputsPerDay": {
+        "Food": 4,
+        "SteelParts": 2,
+        "PowerReserve": 2
+      },
+      "outputsPerDay": {
+        "Munitions": 6
+      },
+      "detectionRadiusMeters": 1200,
+      "defenseRadiusMeters": 1800,
+      "housingCapacity": 80,
+      "storageCapacityKg": 100000,
+      "taxBaseMinorPerDay": 0
+    },
+    {
+      "id": "MotorPool",
+      "displayName": "Armored Motor Pool",
+      "role": "ArmorManufacturing",
+      "techTier": 2,
+      "buildCostMinor": 650000,
+      "buildDays": 6,
+      "upkeepMinorPerDay": 3200,
+      "manpowerRequired": 110,
+      "requiresCoast": false,
+      "footprintMeters": 64,
+      "preferredStructureStyle": "vehicle_factory",
+      "unlockedUnitRoles": [
+        "armor",
+        "ifv",
+        "artillery"
+      ],
+      "inputsPerDay": {
+        "SteelParts": 8,
+        "Fuel": 4,
+        "PowerReserve": 6
+      },
+      "outputsPerDay": {
+        "Munitions": 10
+      },
+      "detectionRadiusMeters": 0,
+      "defenseRadiusMeters": 800,
+      "housingCapacity": 0,
+      "storageCapacityKg": 180000,
+      "taxBaseMinorPerDay": 0
+    },
+    {
+      "id": "RadarStation",
+      "displayName": "Long-Range Air Surveillance Radar",
+      "role": "AirDetection",
+      "techTier": 2,
+      "buildCostMinor": 480000,
+      "buildDays": 4,
+      "upkeepMinorPerDay": 2100,
+      "manpowerRequired": 30,
+      "requiresCoast": false,
+      "footprintMeters": 32,
+      "preferredStructureStyle": "radar_dome",
+      "unlockedUnitRoles": [
+        "sam_radar"
+      ],
+      "inputsPerDay": {
+        "PowerReserve": 6
+      },
+      "outputsPerDay": {},
+      "detectionRadiusMeters": 16000,
+      "defenseRadiusMeters": 0,
+      "housingCapacity": 0,
+      "storageCapacityKg": 20000,
+      "taxBaseMinorPerDay": 0
+    },
+    {
+      "id": "SamBattery",
+      "displayName": "Layered SAM Defense Battery",
+      "role": "AirDefense",
+      "techTier": 3,
+      "buildCostMinor": 780000,
+      "buildDays": 6,
+      "upkeepMinorPerDay": 3600,
+      "manpowerRequired": 45,
+      "requiresCoast": false,
+      "footprintMeters": 36,
+      "preferredStructureStyle": "sam_site",
+      "unlockedUnitRoles": [
+        "sam_radar"
+      ],
+      "inputsPerDay": {
+        "Munitions": 4,
+        "PowerReserve": 4
+      },
+      "outputsPerDay": {},
+      "detectionRadiusMeters": 9000,
+      "defenseRadiusMeters": 11000,
+      "housingCapacity": 0,
+      "storageCapacityKg": 60000,
+      "taxBaseMinorPerDay": 0
+    },
+    {
+      "id": "ArtilleryFirebase",
+      "displayName": "Heavy Artillery Firebase",
+      "role": "ArtillerySupport",
+      "techTier": 3,
+      "buildCostMinor": 720000,
+      "buildDays": 5,
+      "upkeepMinorPerDay": 3400,
+      "manpowerRequired": 55,
+      "requiresCoast": false,
+      "footprintMeters": 40,
+      "preferredStructureStyle": "artillery_pit",
+      "unlockedUnitRoles": [
+        "artillery"
+      ],
+      "inputsPerDay": {
+        "Munitions": 6,
+        "Fuel": 2
+      },
+      "outputsPerDay": {},
+      "detectionRadiusMeters": 3000,
+      "defenseRadiusMeters": 9500,
+      "housingCapacity": 0,
+      "storageCapacityKg": 80000,
+      "taxBaseMinorPerDay": 0
+    },
+    {
+      "id": "Airfield",
+      "displayName": "Tactical Airfield & UAV Strip",
+      "role": "AirOperations",
+      "techTier": 3,
+      "buildCostMinor": 1200000,
+      "buildDays": 8,
+      "upkeepMinorPerDay": 5500,
+      "manpowerRequired": 120,
+      "requiresCoast": false,
+      "footprintMeters": 128,
+      "preferredStructureStyle": "airstrip_hangar",
+      "unlockedUnitRoles": [
+        "uav_air"
+      ],
+      "inputsPerDay": {
+        "Fuel": 8,
+        "Munitions": 6,
+        "PowerReserve": 8
+      },
+      "outputsPerDay": {},
+      "detectionRadiusMeters": 10000,
+      "defenseRadiusMeters": 6000,
+      "housingCapacity": 0,
+      "storageCapacityKg": 220000,
+      "taxBaseMinorPerDay": 0
+    },
+    {
+      "id": "NavalPier",
+      "displayName": "Coastal Naval Pier & Trade Quay",
+      "role": "NavalOperations",
+      "techTier": 2,
+      "buildCostMinor": 620000,
+      "buildDays": 6,
+      "upkeepMinorPerDay": 2600,
+      "manpowerRequired": 75,
+      "requiresCoast": true,
+      "footprintMeters": 72,
+      "preferredStructureStyle": "maritime_pier",
+      "unlockedUnitRoles": [
+        "naval",
+        "maritime_convoy"
+      ],
+      "inputsPerDay": {
+        "SteelParts": 4,
+        "Fuel": 4,
+        "PowerReserve": 4
+      },
+      "outputsPerDay": {
+        "Food": 6
+      },
+      "detectionRadiusMeters": 4500,
+      "defenseRadiusMeters": 3500,
+      "housingCapacity": 0,
+      "storageCapacityKg": 400000,
+      "taxBaseMinorPerDay": 4000
+    },
+    {
+      "id": "FrontierFob",
+      "displayName": "Frontier Forward Operating Base",
+      "role": "ForwardBase",
+      "techTier": 2,
+      "buildCostMinor": 340000,
+      "buildDays": 3,
+      "upkeepMinorPerDay": 1600,
+      "manpowerRequired": 40,
+      "requiresCoast": false,
+      "footprintMeters": 36,
+      "preferredStructureStyle": "fob_compound",
+      "unlockedUnitRoles": [
+        "infantry",
+        "garrison",
+        "logistics"
+      ],
+      "inputsPerDay": {
+        "Food": 2,
+        "Fuel": 2,
+        "Munitions": 4
+      },
+      "outputsPerDay": {},
+      "detectionRadiusMeters": 3500,
+      "defenseRadiusMeters": 3000,
+      "housingCapacity": 40,
+      "storageCapacityKg": 120000,
+      "taxBaseMinorPerDay": 0
+    }
+  ]
+}
