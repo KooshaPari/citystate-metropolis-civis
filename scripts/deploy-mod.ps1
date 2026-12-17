@@ -78,8 +78,11 @@ $infraJson = Join-Path $repoRoot "data\packs\modern-default\infrastructure.json"
 $structuresJson = Join-Path $repoRoot "data\packs\modern-default\structures-29.json"
 $arsenalJson = Join-Path $repoRoot "data\packs\modern-default\arsenal-units.json"
 $locEnJson = Join-Path $repoRoot "src\Civis.Metropolis.Mod\Loc\English.json"
+$cleanRoomRoot = Join-Path $repoRoot "assets\civis-modern-props"
+$cleanRoomEvidence = Join-Path $repoRoot "LICENSE-EVIDENCE.md"
+$cleanRoomSource = Join-Path $repoRoot "Source"
 
-foreach ($required in @($modDll, $adapterDll, $coreDll, $modJson, $previewPng, $packJson, $infraJson, $structuresJson, $arsenalJson, $locEnJson)) {
+foreach ($required in @($modDll, $adapterDll, $coreDll, $modJson, $previewPng, $packJson, $infraJson, $structuresJson, $arsenalJson, $locEnJson, $cleanRoomEvidence)) {
     if ([string]::IsNullOrWhiteSpace($required) -or -not (Test-Path $required)) {
         throw "Required deployment artifact missing: '$required'"
     }
@@ -90,6 +93,7 @@ New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $stageDir "lib") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $stageDir "data\packs\modern-default") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $stageDir "Loc") -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $stageDir "Source") -Force | Out-Null
 
 try {
     Copy-Item $modDll (Join-Path $stageDir "Civis.Metropolis.Mod.dll") -Force
@@ -102,6 +106,13 @@ try {
     Copy-Item $structuresJson (Join-Path $stageDir "data\packs\modern-default\structures-29.json") -Force
     Copy-Item $arsenalJson (Join-Path $stageDir "data\packs\modern-default\arsenal-units.json") -Force
     Copy-Item $locEnJson (Join-Path $stageDir "Loc\English.json") -Force
+    New-Item -ItemType Directory -Path (Join-Path $stageDir "assets\models") -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $stageDir "assets\textures") -Force | Out-Null
+    Copy-Item (Join-Path $cleanRoomRoot "models\*.fbx") (Join-Path $stageDir "assets\models") -Force
+    Copy-Item (Join-Path $cleanRoomRoot "textures\*.png") (Join-Path $stageDir "assets\textures") -Force
+    Copy-Item $cleanRoomEvidence (Join-Path $stageDir "LICENSE-EVIDENCE.md") -Force
+    Copy-Item (Join-Path $cleanRoomSource "*.json") (Join-Path $stageDir "Source") -Force
+    Copy-Item (Join-Path $cleanRoomSource "*.fbx") (Join-Path $stageDir "Source") -Force
 
     # Guard: ensure zero forbidden game/Unity DLLs were staged
     $forbidden = @("Assembly-CSharp.dll", "0Harmony.dll", "Newtonsoft.Json.dll", "MemoryPack.dll")

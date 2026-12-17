@@ -53,6 +53,7 @@ namespace Civis.Metropolis.Mod
         private Mesh _unitHullMesh;
         private Mesh _convoyTruckMesh;
         private Mesh _shellMesh;
+        private CivisAssetMeshRegistry _assetRegistry;
         private Material _playerUnitMat;
         private Material _aiUnitMat;
         private Material _convoyMat;
@@ -148,6 +149,8 @@ namespace Civis.Metropolis.Mod
                 Battlefield.SetPolityWcon(pid, wcon);
             }
 
+            _assetRegistry = new CivisAssetMeshRegistry(_mod);
+            _assetRegistry.LoadAll();
             InitializeRenderResources();
             _tacticalOverlayDirty = true;
 
@@ -530,6 +533,15 @@ namespace Civis.Metropolis.Mod
             }
 
             _disposed = true;
+
+            if (_assetRegistry != null)
+            {
+                _playerUnitMat = null;
+                _aiUnitMat = null;
+                _unitHullMesh = null;
+                _assetRegistry.Dispose();
+                _assetRegistry = null;
+            }
 
             for (int i = 0; i < _activeSmokeKeys.Count; i++)
             {
@@ -982,12 +994,20 @@ namespace Civis.Metropolis.Mod
 
         private void InitializeRenderResources()
         {
-            _unitHullMesh = BuildBoxMesh("CivisUnitHullMesh", 1f, 1f, 1f);
+            CivisAssetMeshRegistry cleanRoom = _assetRegistry;
+            _unitHullMesh = cleanRoom != null && cleanRoom.PrimaryUnitMesh != null
+                ? cleanRoom.PrimaryUnitMesh
+                : BuildBoxMesh("CivisUnitHullMesh", 1f, 1f, 1f);
             _convoyTruckMesh = BuildBoxMesh("CivisConvoyMesh", 1f, 1f, 1f);
             _shellMesh = BuildBoxMesh("CivisShellMesh", 1f, 1f, 1f);
 
             Material template = Assets._ != null ? Assets._.construction : null;
-            if (template != null)
+            if (cleanRoom != null && cleanRoom.PlayerMaterial != null && cleanRoom.AiMaterial != null)
+            {
+                _playerUnitMat = cleanRoom.PlayerMaterial;
+                _aiUnitMat = cleanRoom.AiMaterial;
+            }
+            else if (template != null)
             {
                 _playerUnitMat = CreateInstancedTintedMaterial(template, "CivisUnitMat_Player", new Color(0.18f, 0.52f, 0.96f, 1f));
                 _aiUnitMat = CreateInstancedTintedMaterial(template, "CivisUnitMat_AI", new Color(0.88f, 0.26f, 0.22f, 1f));

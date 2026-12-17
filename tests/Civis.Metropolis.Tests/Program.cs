@@ -60,6 +60,9 @@ namespace Civis.Metropolis.Tests
             // 7. Phase M1.5 Playtest Upgrade tests (Territory Gate, Auto-Claim, Map Modes, AI Development, Persistence)
             M15Tests.RegisterAll(Run, repoRoot);
 
+            // 8. Phase M5 clean-room asset pack and registry checks
+            M5AssetTests.RegisterAll(Run, repoRoot);
+
             Console.WriteLine("SUMMARY: passed=" + _passed + ", failed=" + _failed + ", total=" + (_passed + _failed));
             return _failed == 0 ? 0 : 1;
         }

@@ -45,6 +45,8 @@ namespace Civis.Metropolis.Mod
         private ITandemFacilityHost _facilityBridge;
         private Mesh _patrolMesh;
         private Material _patrolMaterial;
+        private CivisAssetMeshRegistry _assetRegistry;
+        private PatrolRenderBuckets _renderBuckets;
         private bool _disposed;
 
         public int StructureCount { get; private set; }
@@ -122,6 +124,9 @@ namespace Civis.Metropolis.Mod
             SeedAmbientPatrols(controller);
             SeedDefensiveSites(controller);
             PrepareRenderResources();
+            _assetRegistry = new CivisAssetMeshRegistry(_mod);
+            _assetRegistry.LoadAll();
+            _renderBuckets = new PatrolRenderBuckets(_assetRegistry);
 
             _mod.Log(LogPrefix + "Full Warfare initialized: " + ActivePatrolCount +
                 " ambient patrols, " + _tolls.Checkpoints.Count + " checkpoints, " +
@@ -193,12 +198,15 @@ namespace Civis.Metropolis.Mod
 
             float worldSpan = SG.WORLD_SIZE > 0 ? SG.WORLD_SIZE : 8192f;
             var bounds = new Bounds(Vector3.zero, new Vector3(worldSpan, 2000f, worldSpan));
+            _renderBuckets.Clear();
             for (int i = 0; i < count; i++)
             {
                 PatrolRenderTransform t = _transforms[i];
                 var pos = new Vector3(t.X, t.Y, t.Z);
                 var rot = Quaternion.Euler(0f, t.YawRad * Mathf.Rad2Deg, t.BankRad * Mathf.Rad2Deg);
-                _matrices[i] = Matrix4x4.TRS(pos, rot, Vector3.one);
+                var matrix = Matrix4x4.TRS(pos, rot, Vector3.one);
+                _matrices[i] = matrix;
+                _renderBuckets.Add(t.EntityKind, matrix);
             }
 
             var rp = new RenderParams(_patrolMaterial)
@@ -208,7 +216,7 @@ namespace Civis.Metropolis.Mod
                 shadowCastingMode = ShadowCastingMode.Off,
                 receiveShadows = false
             };
-            Graphics.RenderMeshInstanced(in rp, _patrolMesh, 0, _matrices, count);
+            _renderBuckets.Flush(rp);
         }
 
         /// <summary>Queues the standard six-unit quick-spam set for the player polity.</summary>
@@ -294,6 +302,13 @@ namespace Civis.Metropolis.Mod
 
             _disposed = true;
             _production = null;
+            if (_assetRegistry != null)
+            {
+                _assetRegistry.Dispose();
+                _assetRegistry = null;
+            }
+
+            _renderBuckets = null;
             if (_patrolMaterial != null)
             {
                 try { UnityEngine.Object.Destroy(_patrolMaterial); } catch { }

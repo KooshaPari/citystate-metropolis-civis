@@ -1,0 +1,18 @@
+{
+  "name": "civis_border_checkpoint",
+  "category": "prop",
+  "values": [
+    {
+      "key": "mesh",
+      "value": "civis_border_checkpoint.fbx"
+    },
+    {
+      "key": "size",
+      "value": "6"
+    },
+    {
+      "key": "placeable",
+      "value": "true"
+    }
+  ]
+}

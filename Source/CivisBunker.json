@@ -1,0 +1,18 @@
+{
+  "name": "civis_bunker",
+  "category": "prop",
+  "values": [
+    {
+      "key": "mesh",
+      "value": "civis_bunker.fbx"
+    },
+    {
+      "key": "size",
+      "value": "5"
+    },
+    {
+      "key": "placeable",
+      "value": "true"
+    }
+  ]
+}

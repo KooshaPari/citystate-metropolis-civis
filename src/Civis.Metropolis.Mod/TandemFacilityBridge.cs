@@ -27,6 +27,7 @@ namespace Civis.Metropolis.Mod
         private readonly List<object> _vpigPropOwnerKeys = new List<object>();
         private readonly Dictionary<uint, LotUnit> _facilityLots = new Dictionary<uint, LotUnit>();
         private readonly List<PropDefinition> _decorativeProps = new List<PropDefinition>();
+        private CivisAssetMeshRegistry _assetRegistry;
 
         private GameObject _rootObject;
         private bool _disposed;
@@ -64,6 +65,8 @@ namespace Civis.Metropolis.Mod
             }
 
             DiscoverBuildingSetsAndProps(out List<string> availablePrefabs);
+            _assetRegistry = new CivisAssetMeshRegistry(_mod);
+            _assetRegistry.LoadAll();
 
             int mapSizeMeters = SG.WORLD_SIZE > 0
                 ? SG.WORLD_SIZE
@@ -173,7 +176,48 @@ namespace Civis.Metropolis.Mod
             // Register lightweight GPU-instanced perimeter props strictly via VPIGPropManager
             // (bypasses DataManager._.allProps and LotManager.propAreaData => $0 player upkeep!)
             RegisterDecorativeVpigProps(facility, def, worldPos);
+            RegisterCleanRoomFortification(facility, def.Id ?? facility.StructureId, worldPos);
             return lu != null;
+        }
+
+        /// <summary>
+        /// Registers clean-room fortification meshes through VPIGPropManager. A mesh is used
+        /// only when its structure id maps to one of the six generated defensive props;
+        /// all unrelated facilities keep the existing decorative path.
+        /// </summary>
+        private void RegisterCleanRoomFortification(FacilityInstance facility, string structureId, Vector3 worldPos)
+        {
+            if (_assetRegistry == null)
+            {
+                return;
+            }
+
+            Mesh mesh = _assetRegistry.GetFortificationMesh(structureId);
+            if (mesh == null)
+            {
+                return;
+            }
+
+            try
+            {
+                float angle = ((facility.SiteId * 37u) % 360u) * Mathf.Deg2Rad;
+                var matrix = Matrix4x4.TRS(
+                    worldPos + new Vector3(Mathf.Cos(angle) * 12f, 0f, Mathf.Sin(angle) * 12f),
+                    Quaternion.Euler(0f, angle * Mathf.Rad2Deg, 0f),
+                    Vector3.one);
+                GameObject prefab = new GameObject("Civis_Fortification_" + structureId);
+                prefab.AddComponent<MeshFilter>().sharedMesh = mesh;
+                prefab.AddComponent<MeshRenderer>().sharedMaterial = _assetRegistry.GetMaterial(false);
+                object ownerKey = new object();
+                VPIGPropManager.Register(ownerKey, prefab, matrix, 4);
+                UnityEngine.Object.Destroy(prefab);
+                _vpigPropOwnerKeys.Add(ownerKey);
+                VPIGPropManager.Flush();
+            }
+            catch (Exception ex)
+            {
+                _mod.LogWarning("[CivisMetropolis] Clean-room fortification registration skipped: " + ex.Message);
+            }
         }
 
         /// <summary>
@@ -268,6 +312,12 @@ namespace Civis.Metropolis.Mod
             }
 
             _disposed = true;
+
+            if (_assetRegistry != null)
+            {
+                _assetRegistry.Dispose();
+                _assetRegistry = null;
+            }
 
             for (int i = 0; i < _vpigPropOwnerKeys.Count; i++)
             {
