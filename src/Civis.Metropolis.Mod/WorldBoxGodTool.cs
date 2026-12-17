@@ -247,7 +247,8 @@ namespace Civis.Metropolis.Mod
                 // 3. Gently materialize queued physical AI settlements (up to 2 orders per frame when busy)
                 mod.SettlementBuilder?.ProcessQueueBudget(maxOrders: 2);
 
-                // 4. Staggered lot telemetry sweep & lazy WaterNavGrid baking (zero hitch)
+                // 4. Staggered lot telemetry sweep, Census facility card & lazy WaterNavGrid baking (zero hitch)
+                mod.NativeBottomToolbar?.TickCensusCard();
                 mod.EconomyBridge?.PumpLotTelemetryBatch(256);
                 mod.WarfareBridge?.PumpWaterNavGridBake();
             }

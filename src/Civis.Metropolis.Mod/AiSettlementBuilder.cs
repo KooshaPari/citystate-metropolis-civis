@@ -38,35 +38,6 @@ namespace Civis.Metropolis.Mod
             "stool", "can", "crate", "barrel", "vase", "potted", "shrub"
         };
 
-        // Exact LotBuilding bitwiseData table: bit 1=+Z, bit 2=+X, bit 4=-Z, bit 8=-X outside mask -> (Shape, rotByte)
-        private static readonly (byte shape, byte rot)[] BitwiseCellShapes =
-        {
-            (4, 0), // 0: interior (O)
-            (3, 0), // 1: +Z exposed (I)
-            (3, 3), // 2: +X exposed (I)
-            (1, 0), // 3: +Z,+X corner (L)
-            (3, 2), // 4: -Z exposed (I)
-            (2, 0), // 5: +Z,-Z corridor (H)
-            (1, 3), // 6: +X,-Z corner (L)
-            (0, 3), // 7: +Z,+X,-Z endcap (U)
-            (3, 1), // 8: -X exposed (I)
-            (1, 1), // 9: +Z,-X corner (L)
-            (2, 1), // 10: +X,-X corridor (H)
-            (0, 0), // 11: +Z,+X,-X endcap (U)
-            (1, 2), // 12: -Z,-X corner (L)
-            (0, 1), // 13: +Z,-Z,-X endcap (U)
-            (0, 2), // 14: +X,-Z,-X endcap (U)
-            (5, 0)  // 15: isolated (X)
-        };
-
-        private struct PropCandidate
-        {
-            public int Index;
-            public string Name;
-            public Vector3 Size;
-            public float Score;
-        }
-
         private readonly CivisMetropolisMod _mod;
         private readonly Queue<SettlementBuildOrder> _orderQueue = new Queue<SettlementBuildOrder>();
         private readonly List<int> _largeProps = new List<int>();
@@ -80,7 +51,8 @@ namespace Civis.Metropolis.Mod
         private readonly List<Set> _industrialBuildingSets = new List<Set>();
         private readonly List<Set> _fortBuildingSets = new List<Set>();
         private readonly List<Set> _allUsableBuildingSets = new List<Set>();
-        private readonly Dictionary<string, Material> _cachedBuildingMaterials = new Dictionary<string, Material>();
+        private readonly List<LotUnit> _spawnedDetachedLots = new List<LotUnit>();
+        private readonly List<object> _vpigPropOwnerKeys = new List<object>();
         private readonly HashSet<string> _spawnedBuildingKeys = new HashSet<string>();
 
         private GameObject _buildingsRoot;
@@ -186,6 +158,14 @@ namespace Civis.Metropolis.Mod
             _orderQueue.Clear();
         }
 
+        private struct PropCandidate
+        {
+            public int Index;
+            public string Name;
+            public Vector3 Size;
+            public float Score;
+        }
+
         public void Dispose()
         {
             if (_disposed)
@@ -197,21 +177,23 @@ namespace Civis.Metropolis.Mod
             _orderQueue.Clear();
             _spawnedBuildingKeys.Clear();
 
+            for (int i = 0; i < _vpigPropOwnerKeys.Count; i++)
+            {
+                try { VPIGPropManager.Unregister(_vpigPropOwnerKeys[i]); } catch { }
+            }
+            _vpigPropOwnerKeys.Clear();
+
+            for (int i = 0; i < _spawnedDetachedLots.Count; i++)
+            {
+                DetachedVpigLotSpawner.UnregisterAndDestroy(_spawnedDetachedLots[i]);
+            }
+            _spawnedDetachedLots.Clear();
+
             if (_buildingsRoot != null)
             {
                 try { UnityEngine.Object.Destroy(_buildingsRoot); } catch { }
                 _buildingsRoot = null;
             }
-
-            foreach (Material mat in _cachedBuildingMaterials.Values)
-            {
-                if (mat != null)
-                {
-                    try { UnityEngine.Object.Destroy(mat); } catch { }
-                }
-            }
-
-            _cachedBuildingMaterials.Clear();
         }
 
         /// <summary>
@@ -469,7 +451,7 @@ namespace Civis.Metropolis.Mod
                 for (int j = 0; j < fam.lod0Sets.Length; j++)
                 {
                     Set set = fam.lod0Sets[j];
-                    if (!IsUsableBuildingSet(set))
+                    if (!IsUsableBuildingSet(set) || DetachedVpigLotSpawner.IsExcludedRuralSetName(set.name))
                     {
                         continue;
                     }
@@ -579,6 +561,12 @@ namespace Civis.Metropolis.Mod
                 }
 
                 Vector3 size = MeasurePrefabBoundsSize(def.prefab);
+                if (DetachedVpigLotSpawner.IsExcludedMegaLandmarkProp(rawName, size, isCoastal: false)
+                    || DetachedVpigLotSpawner.IsExcludedRuralSetName(rawName))
+                {
+                    continue;
+                }
+
                 float maxXZ = Mathf.Max(size.x, size.z);
                 float volume = Mathf.Max(0.1f, size.x * size.y * size.z);
                 bool hasLandmarkWord = ContainsAnyKeyword(lowerName, LandmarkKeywords);
@@ -841,12 +829,19 @@ namespace Civis.Metropolis.Mod
                     }
                 }
 
-                // 4. Filtered large structural props (zero tiny benches/lamps/planters)
+                // 4. Filtered decorative props strictly via VPIGPropManager (NEVER SGModEdit.TryAddProp for AI buildings!)
+                bool anyVpigProp = false;
                 for (int i = 0; i < order.PropPlacements.Count; i++)
                 {
                     PlannedPropPlacement p = order.PropPlacements[i];
                     int propIdx = PickPropIndex(p.SizeTier, (int)order.PolityId + i);
-                    if (propIdx < 0)
+                    if (propIdx < 0 || PropsLibrary._ == null || PropsLibrary._.playerProps == null || propIdx >= PropsLibrary._.playerProps.Count)
+                    {
+                        continue;
+                    }
+
+                    PropDefinition propDef = PropsLibrary._.playerProps[propIdx];
+                    if (propDef == null || propDef.prefab == null)
                     {
                         continue;
                     }
@@ -857,22 +852,28 @@ namespace Civis.Metropolis.Mod
                         continue;
                     }
 
-                    var propData = new PropData
+                    Matrix4x4 trs = Matrix4x4.TRS(pos, Quaternion.Euler(0f, p.YawDegrees, 0f), Vector3.one);
+                    object ownerKey = new object();
+                    try
                     {
-                        propIndex = (short)propIdx,
-                        position = pos,
-                        rotation = p.YawDegrees,
-                        contentID = SGModManager.GetPropID(propIdx)
-                    };
-
-                    if (SGModEdit.TryAddProp(propData, out _, out _))
-                    {
+                        VPIGPropManager.Register(ownerKey, propDef.prefab, trs, Mathf.Clamp(propDef.propSize, 0, 6));
+                        _vpigPropOwnerKeys.Add(ownerKey);
+                        anyVpigProp = true;
                         propsAdded++;
                         if (builtPropNames.Count < 3 && _propNames.TryGetValue(propIdx, out string pName))
                         {
                             builtPropNames.Add(pName);
                         }
                     }
+                    catch
+                    {
+                        // Skip prop if VPIGPropManager unavailable
+                    }
+                }
+
+                if (anyVpigProp)
+                {
+                    try { VPIGPropManager.Flush(); } catch { }
                 }
 
                 if (roadsAdded > 0 || buildingsBuilt > 0 || fencesAdded > 0 || propsAdded > 0)
@@ -947,7 +948,7 @@ namespace Civis.Metropolis.Mod
             out string chosenSetName)
         {
             chosenSetName = string.Empty;
-            if (_allUsableBuildingSets.Count == 0)
+            if (Assets._ == null)
             {
                 return false;
             }
@@ -979,289 +980,74 @@ namespace Civis.Metropolis.Mod
                 // Ignore if RoadManager lookup unavailable
             }
 
-            Set set = PickBuildingSet(bp.Style, (int)polityId * 31 + salt);
-            if (set == null)
-            {
-                return false;
-            }
-
-            chosenSetName = set.name ?? bp.Style.ToString();
-            Material wallMat = ResolveBuildingMaterial(set, bp.Style);
-            if (wallMat == null)
-            {
-                return false;
-            }
-
             EnsureBuildingsRoot();
 
-            int cols = Mathf.Clamp(bp.FootprintCols, 2, 3);
-            int rows = Mathf.Clamp(bp.FootprintRows, 1, 3);
-            int floors = Mathf.Clamp(bp.Floors, 1, 4);
-
-            // Sample ground across building footprint corners; anchor foundation to lowest corner so zero floating
+            int cols = Mathf.Clamp(bp.FootprintCols, 2, 5);
+            int rows = Mathf.Clamp(bp.FootprintRows, 2, 5);
+            byte floors = (byte)Mathf.Clamp(bp.Floors, 1, 8);
             Quaternion rot = Quaternion.Euler(0f, bp.YawDegrees, 0f);
+            ResolveEstateAndService(bp.Style, out EstateType estate, out ServiceType service);
+
             float halfW = (cols - 1) * 0.5f * BuildingCellSizeMeters;
             float halfD = (rows - 1) * 0.5f * BuildingCellSizeMeters;
-            float minGroundY = SampleFootprintMinGroundY(worldCenter, rot, halfW + 2.5f, halfD + 2.5f, out float maxGroundY);
-            if (maxGroundY - minGroundY > 9.0f)
+            Vector3 origin = worldCenter - (rot * Vector3.right * halfW) - (rot * Vector3.forward * halfD);
+            byte paletteIdx = (byte)((polityId * 5u + (uint)Math.Abs(salt)) % 12u);
+
+            LotUnit lu = DetachedVpigLotSpawner.SpawnDetachedVpigParcel(
+                parent: _buildingsRoot.transform,
+                name: "CivisBldg_P" + polityId + "_" + salt,
+                originWorld: origin,
+                lotRotation: rot,
+                cols: cols,
+                rows: rows,
+                estate: estate,
+                service: service,
+                floorsReal: floors,
+                preferredSetIndex: -1,
+                wallPaletteIndex: paletteIdx,
+                buildMask: null,
+                includeGroundApron: true,
+                maxAllowedSlopeMeters: 10.5f);
+
+            if (lu == null)
             {
-                // Too steep cliffside for a clean building
                 return false;
             }
 
-            float baseY = minGroundY + 0.15f;
-            float floorHeight = MeasureSetFloorHeight(set);
-
-            var buildingGo = new GameObject("CivisBldg_P" + polityId + "_" + salt);
-            buildingGo.transform.SetParent(_buildingsRoot.transform, false);
-            buildingGo.transform.SetPositionAndRotation(new Vector3(bp.X, baseY, bp.Z), rot);
-
-            int piecesSpawned = 0;
-            for (int cx = 0; cx < cols; cx++)
-            {
-                for (int cz = 0; cz < rows; cz++)
-                {
-                    int mask = 0;
-                    if (cz == rows - 1) mask |= 1; // +Z outside
-                    if (cx == cols - 1) mask |= 2; // +X outside
-                    if (cz == 0) mask |= 4;        // -Z outside
-                    if (cx == 0) mask |= 8;        // -X outside
-
-                    (byte shape, byte rotByte) = BitwiseCellShapes[mask];
-                    if (shape >= 5)
-                    {
-                        continue;
-                    }
-
-                    float lx = (cx - (cols - 1) * 0.5f) * BuildingCellSizeMeters;
-                    float lz = (cz - (rows - 1) * 0.5f) * BuildingCellSizeMeters;
-                    Quaternion cellRot = Quaternion.Euler(0f, rotByte * 90f, 0f);
-
-                    // 0. Foundation skirt (sinks into gentle terrain slope cleanly)
-                    if (Assets._ != null && Assets._.Foundations != null)
-                    {
-                        GameObject foundPrefab = Assets._.Foundations.GetSubSetOrNull(0, shape);
-                        if (foundPrefab != null)
-                        {
-                            SpawnBlockPiece(foundPrefab, buildingGo.transform, new Vector3(lx, -0.05f, lz), cellRot, wallMat);
-                        }
-                    }
-
-                    // 1. Ground floor (skip interior Shape.O except for roof)
-                    if (shape < 4)
-                    {
-                        GameObject gPrefab = set.GetSubSetOrNull(0, shape);
-                        if (gPrefab != null)
-                        {
-                            SpawnBlockPiece(gPrefab, buildingGo.transform, new Vector3(lx, 0f, lz), cellRot, wallMat);
-                            piecesSpawned++;
-                        }
-
-                        // 2. Middle stories
-                        GameObject midPrefab = set.GetSubSetOrNull(2, shape) ?? set.GetSubSetOrNull(1, shape) ?? gPrefab;
-                        for (int f = 1; f < floors; f++)
-                        {
-                            if (midPrefab != null)
-                            {
-                                SpawnBlockPiece(midPrefab, buildingGo.transform, new Vector3(lx, f * floorHeight, lz), cellRot, wallMat);
-                                piecesSpawned++;
-                            }
-                        }
-                    }
-
-                    // 3. Roof cap
-                    GameObject roofPrefab = set.GetSubSetOrNull(6, shape) ?? set.GetSubSetOrNull(7, shape);
-                    if (roofPrefab != null)
-                    {
-                        SpawnBlockPiece(roofPrefab, buildingGo.transform, new Vector3(lx, floors * floorHeight, lz), cellRot, wallMat);
-                        piecesSpawned++;
-                    }
-                }
-            }
-
-            if (piecesSpawned == 0)
-            {
-                UnityEngine.Object.Destroy(buildingGo);
-                return false;
-            }
-
+            _spawnedDetachedLots.Add(lu);
             _spawnedBuildingKeys.Add(dedupKey);
             SpawnedBuildingsCount++;
+            chosenSetName = bp.Style + ":" + estate;
             return true;
         }
 
-        private static void SpawnBlockPiece(
-            GameObject prefab,
-            Transform parent,
-            Vector3 localPos,
-            Quaternion localRot,
-            Material material)
+        private static void ResolveEstateAndService(
+            BuildingStyleKind style,
+            out EstateType estate,
+            out ServiceType service)
         {
-            MeshFilter srcMf = prefab.GetComponentInChildren<MeshFilter>(includeInactive: true);
-            if (srcMf == null || srcMf.sharedMesh == null)
-            {
-                return;
-            }
-
-            var piece = new GameObject("Blk");
-            piece.layer = 0;
-            piece.transform.SetParent(parent, false);
-            piece.transform.localPosition = localPos;
-            piece.transform.localRotation = localRot;
-            piece.transform.localScale = Vector3.one;
-
-            MeshFilter mf = piece.AddComponent<MeshFilter>();
-            mf.sharedMesh = srcMf.sharedMesh;
-
-            MeshRenderer mr = piece.AddComponent<MeshRenderer>();
-            mr.sharedMaterial = material;
-            mr.shadowCastingMode = ShadowCastingMode.On;
-            mr.receiveShadows = true;
-        }
-
-        private float MeasureSetFloorHeight(Set set)
-        {
-            try
-            {
-                GameObject sample = set.GetSubSetOrNull(2, 1) ?? set.GetSubSetOrNull(0, 1);
-                if (sample != null)
-                {
-                    MeshFilter mf = sample.GetComponentInChildren<MeshFilter>(includeInactive: true);
-                    if (mf != null && mf.sharedMesh != null)
-                    {
-                        float h = mf.sharedMesh.bounds.size.y;
-                        if (h >= 2.5f && h <= 14f)
-                        {
-                            return h;
-                        }
-                    }
-                }
-            }
-            catch
-            {
-                // Fallback safely
-            }
-
-            return 6.0f;
-        }
-
-        private Set PickBuildingSet(BuildingStyleKind style, int salt)
-        {
-            List<Set> list;
             switch (style)
             {
                 case BuildingStyleKind.CivicHq:
-                    list = _civicBuildingSets;
+                    estate = EstateType.POL;
+                    service = ServiceType.Police;
                     break;
                 case BuildingStyleKind.Commercial:
-                    list = _commercialBuildingSets;
+                    estate = EstateType.BO;
+                    service = ServiceType.None;
                     break;
                 case BuildingStyleKind.Industrial:
-                    list = _industrialBuildingSets;
+                    estate = EstateType.BI;
+                    service = ServiceType.None;
                     break;
                 case BuildingStyleKind.Fortification:
-                    list = _fortBuildingSets;
+                    estate = EstateType.POL;
+                    service = ServiceType.Police;
                     break;
                 default:
-                    list = _residentialBuildingSets;
+                    estate = EstateType.BR;
+                    service = ServiceType.None;
                     break;
-            }
-
-            if (list.Count == 0)
-            {
-                list = _allUsableBuildingSets;
-            }
-
-            if (list.Count == 0)
-            {
-                return null;
-            }
-
-            return list[Math.Abs(salt) % list.Count];
-        }
-
-        private Material ResolveBuildingMaterial(Set set, BuildingStyleKind style)
-        {
-            string key = (set.name ?? "set") + ":" + (int)style;
-            if (_cachedBuildingMaterials.TryGetValue(key, out Material cached) && cached != null)
-            {
-                return cached;
-            }
-
-            Material mat = null;
-            Shader hdrpLit = Shader.Find("HDRP/Lit");
-            if (hdrpLit != null)
-            {
-                mat = new Material(hdrpLit)
-                {
-                    name = "CivisAiBldg_" + key,
-                    enableInstancing = true
-                };
-
-                if (set.material != null)
-                {
-                    CopyTextureIfPresent(set.material, mat, "_AlbedoMap", "_BaseColorMap");
-                    if (mat.GetTexture("_BaseColorMap") == null)
-                    {
-                        CopyTextureIfPresent(set.material, mat, "_BaseColorMap", "_BaseColorMap");
-                    }
-
-                    CopyTextureIfPresent(set.material, mat, "_NormalMap", "_NormalMap");
-                    CopyTextureIfPresent(set.material, mat, "_MaskMap", "_MaskMap");
-                }
-
-                mat.SetColor("_BaseColor", ResolveArchitecturalTint(style));
-                mat.SetFloat("_Smoothness", 0.25f);
-                mat.SetFloat("_Metallic", style == BuildingStyleKind.Industrial ? 0.2f : 0.05f);
-            }
-            else if (Assets._ != null && Assets._.Props0 != null)
-            {
-                mat = new Material(Assets._.Props0)
-                {
-                    name = "CivisAiBldgFallback_" + key,
-                    enableInstancing = true
-                };
-            }
-            else if (set.material != null)
-            {
-                mat = new Material(set.material)
-                {
-                    name = "CivisAiBldgSrc_" + key,
-                    enableInstancing = true
-                };
-            }
-
-            if (mat != null)
-            {
-                _cachedBuildingMaterials[key] = mat;
-            }
-
-            return mat;
-        }
-
-        private static Color ResolveArchitecturalTint(BuildingStyleKind style)
-        {
-            switch (style)
-            {
-                case BuildingStyleKind.CivicHq: return new Color(0.86f, 0.85f, 0.82f, 1f);
-                case BuildingStyleKind.Commercial: return new Color(0.82f, 0.84f, 0.88f, 1f);
-                case BuildingStyleKind.Industrial: return new Color(0.76f, 0.75f, 0.72f, 1f);
-                case BuildingStyleKind.Fortification: return new Color(0.68f, 0.70f, 0.68f, 1f);
-                default: return new Color(0.88f, 0.84f, 0.78f, 1f);
-            }
-        }
-
-        private static void CopyTextureIfPresent(Material src, Material dst, string srcProp, string dstProp)
-        {
-            if (src == null || dst == null || !src.HasProperty(srcProp) || !dst.HasProperty(dstProp))
-            {
-                return;
-            }
-
-            Texture tex = src.GetTexture(srcProp);
-            if (tex != null)
-            {
-                dst.SetTexture(dstProp, tex);
             }
         }
 

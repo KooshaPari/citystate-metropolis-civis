@@ -47,8 +47,10 @@ namespace Civis.Metropolis.Mod
         public TerritoryOverlayRenderer OverlayRenderer { get; private set; }
         public WorldBoxGodTool GodTool { get; private set; }
         public ICivisToolbarSurface DockedToolbar { get; private set; }
+        public NativeCivisBottomToolbar NativeBottomToolbar { get; private set; }
         public ICivisDrawerSurface DiplomacyDrawer { get; private set; }
         public AiSettlementBuilder SettlementBuilder { get; private set; }
+        public CitystateUrbanPlanBridge UrbanPlanBridge { get; private set; }
         public ITandemFacilityHost FacilityBridge { get; private set; }
         public TandemEconomyTrafficBridge EconomyBridge { get; private set; }
         public TandemWarfareBridge WarfareBridge { get; private set; }
@@ -59,6 +61,7 @@ namespace Civis.Metropolis.Mod
         private GodSandboxSettings _loadedSandbox;
         private List<PolitySettlementState> _loadedSettlements;
         private TandemPersistenceState _loadedTandemState;
+        private string _loadedSaveFolder;
         private bool _loadedFromSaveFile;
 
         public override void OnLoad()
@@ -133,8 +136,9 @@ namespace Civis.Metropolis.Mod
                 throw;
             }
 
-            // Install fail-soft Harmony sovereign territory build gating patches
+            // Install fail-soft Harmony sovereign territory build gating & native toolbar/parcel patches
             TerritoryBuildGateShim.Install(this);
+            NativeToolbarAndParcelShim.Install(this);
 
             // Register rebindable hotkeys (avoiding F7 Mod Console and F8)
             OverlayKey = SGModAPI.RegisterKey(this, "civis_overlay_toggle", "Civis: Toggle Territory Overlay", KeyCode.F9);
@@ -166,6 +170,7 @@ namespace Civis.Metropolis.Mod
                 DockedToolbar = new DockedCivisToolbarUI(this);
                 DiplomacyDrawer = new DockedDiplomacyDrawerUI(this);
                 SettlementBuilder = new AiSettlementBuilder(this);
+                UrbanPlanBridge = new CitystateUrbanPlanBridge(this);
                 if (_baseCatalog != null)
                 {
                     FacilityBridge = new TandemFacilityBridge(this, _baseCatalog);
@@ -174,10 +179,14 @@ namespace Civis.Metropolis.Mod
                 WarfareBridge = new TandemWarfareBridge(this);
 
                 Sprite toolIcon = LoadToolbarSprite();
-                SGModAPI.AddToolButton(
-                    toolIcon,
-                    "Civis: Territory & Diplomacy (" + FormatKeyLabel(PanelKey, "F10") + ")",
-                    ToggleCivisTool);
+                NativeBottomToolbar = new NativeCivisBottomToolbar(this);
+                if (!NativeBottomToolbar.TryInstall(toolIcon))
+                {
+                    SGModAPI.AddToolButton(
+                        toolIcon,
+                        "Civis: Territory & Diplomacy (" + FormatKeyLabel(PanelKey, "F10") + ")",
+                        ToggleCivisTool);
+                }
             }
             catch (Exception ex)
             {
@@ -208,6 +217,7 @@ namespace Civis.Metropolis.Mod
                     _loadedSandbox = envelope.GodSandbox ?? new GodSandboxSettings();
                     _loadedSettlements = envelope.SettlementStates ?? new List<PolitySettlementState>();
                     _loadedTandemState = envelope.TandemState ?? new TandemPersistenceState();
+                    _loadedSaveFolder = folder;
                     _loadedFromSaveFile = true;
                     Log(LogPrefix + "Loaded civis-state.dat from save (v" + envelope.FormatVersion
                         + ", tick=" + _loadedWorld.CurrentTick
@@ -241,6 +251,7 @@ namespace Civis.Metropolis.Mod
             if (SettlementBuilder == null)
             {
                 SettlementBuilder = new AiSettlementBuilder(this);
+                UrbanPlanBridge = new CitystateUrbanPlanBridge(this);
             }
 
             SettlementBuilder.InitializeCatalog();
@@ -250,6 +261,7 @@ namespace Civis.Metropolis.Mod
             {
                 Controller.AttachExistingWorld(_loadedWorld, _liveBounds, _activePack, _loadedSandbox, _loadedSettlements);
                 SettlementBuilder.RestorePersistedBuildings(Controller);
+                NativeBottomToolbar?.LoadSidecar(_loadedSaveFolder);
             }
             else
             {
@@ -274,6 +286,10 @@ namespace Civis.Metropolis.Mod
 
             // Enqueue any newly emitted starter camp orders (zero duplicates on M1.5 save reload!)
             EnqueuePendingSettlementOrders();
+
+            // Plan & materialize coherent terrain-aligned AI cities via UrbanBasePlanner + DetachedVpigLotSpawner
+            if (UrbanPlanBridge == null) UrbanPlanBridge = new CitystateUrbanPlanBridge(this);
+            UrbanPlanBridge.InitializeForWorld(Controller);
 
             // Initialize unified M2+M3 Tandem bridges (Facility Catalog, Economy/Traffic, Warfare/AI)
             if (_baseCatalog != null)
@@ -343,6 +359,7 @@ namespace Civis.Metropolis.Mod
                 };
 
                 string writtenPath = CivisMetropolisSaveCodec.SaveToFolder(folder, envelope);
+                NativeBottomToolbar?.SaveSidecar(folder);
                 if (_settings != null && _settings.diagnosticLogging)
                 {
                     Log(LogPrefix + "Saved civis-state.dat atomically to " + writtenPath
@@ -741,7 +758,8 @@ namespace Civis.Metropolis.Mod
             DiplomacyTickSummary dipSummary = Controller.AdvanceDay(dryLandCheck, out PolityDevelopmentTickSummary devSummary);
             EnqueuePendingSettlementOrders();
 
-            // Step M2 Material Economy & M3 Tandem AI Commander / Combined-Arms Battlefield
+            // Step M2 Material Economy, UrbanBasePlanner & M3 Tandem AI Commander / Combined-Arms Battlefield
+            UrbanPlanBridge?.StepDevelopmentPhase(Controller, Controller.DayCount);
             EconomyBridge?.StepDay();
             WarfareBridge?.StepDay();
 
@@ -784,6 +802,12 @@ namespace Civis.Metropolis.Mod
                 try { SGModAPI.CloseTool(); } catch { }
             }
 
+            if (NativeBottomToolbar != null)
+            {
+                NativeBottomToolbar.Dispose();
+                NativeBottomToolbar = null;
+            }
+
             if (DockedToolbar != null)
             {
                 DockedToolbar.Dispose();
@@ -812,6 +836,12 @@ namespace Civis.Metropolis.Mod
             {
                 FacilityBridge.Dispose();
                 FacilityBridge = null;
+            }
+
+            if (UrbanPlanBridge != null)
+            {
+                UrbanPlanBridge.Dispose();
+                UrbanPlanBridge = null;
             }
 
             if (SettlementBuilder != null)
@@ -843,6 +873,7 @@ namespace Civis.Metropolis.Mod
             _loadedSandbox = null;
             _loadedSettlements = null;
             _loadedTandemState = null;
+            _loadedSaveFolder = null;
             _loadedFromSaveFile = false;
         }
 

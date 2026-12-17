@@ -1,0 +1,770 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Runtime.CompilerServices;
+using Civis.Metropolis.CoreAdapter;
+using Civis.Metropolis.CoreAdapter.Economy;
+using Civis.Metropolis.Mod.HarmonyShims;
+using TMPro;
+using UnityEngine;
+using UnityEngine.UI;
+using Wsii.Civis.Core;
+
+namespace Civis.Metropolis.Mod
+{
+    /// <summary>
+    /// In-memory extension metadata attached to live LotData via ConditionalWeakTable
+    /// (zero modification to vanilla LotData MemoryPack schema).
+    /// </summary>
+    public sealed class CivisParcelMeta
+    {
+        public uint PolityId;
+        public uint SiteId;
+        public string StructureId;
+        public ServiceType ServiceSlot;
+        public string DisplayName;
+    }
+
+    [Serializable]
+    internal sealed class CivisParcelSidecarEntry
+    {
+        public int lotIndex;
+        public float centerX;
+        public float centerZ;
+        public uint polityId;
+        public uint siteId;
+        public string structureId;
+        public int serviceSlot;
+        public string displayName;
+    }
+
+    [Serializable]
+    internal sealed class CivisParcelSidecarFile
+    {
+        public List<CivisParcelSidecarEntry> entries = new List<CivisParcelSidecarEntry>();
+    }
+
+    /// <summary>
+    /// Native Citystate Metropolis bottom toolbar integration (P4a):
+    /// - Clones a native button inside ToolManager._.bottom_R at maxX + 104px.
+    /// - Registers "Civis" into ToolManager._.toolsSpriteGroup.buttons.
+    /// - Creates native civisParent sub-bar inside ToolManager._.bottomRight.
+    /// - Reserves ServiceType.None40..None49 for 10 core military/logistics parcels.
+    /// - Attaches a contextual Civis Facility Card beneath Census when inspecting a Civis parcel.
+    /// </summary>
+    public sealed class NativeCivisBottomToolbar : IDisposable
+    {
+        public readonly struct MilitaryParcelDef
+        {
+            public readonly ServiceType Slot;
+            public readonly string StructureId;
+            public readonly string ShortLabel;
+            public readonly string DisplayName;
+
+            public MilitaryParcelDef(ServiceType slot, string structureId, string shortLabel, string displayName)
+            {
+                Slot = slot;
+                StructureId = structureId;
+                ShortLabel = shortLabel;
+                DisplayName = displayName;
+            }
+        }
+
+        public static readonly MilitaryParcelDef[] MilitaryParcels =
+        {
+            new MilitaryParcelDef(ServiceType.None40, "command_hq", "HQ", "Command HQ"),
+            new MilitaryParcelDef(ServiceType.None41, "supply_depot", "Depot", "Supply Depot"),
+            new MilitaryParcelDef(ServiceType.None42, "barracks", "Barracks", "Barracks"),
+            new MilitaryParcelDef(ServiceType.None43, "motor_pool", "Motor", "Motor Pool"),
+            new MilitaryParcelDef(ServiceType.None44, "radar_station", "Radar", "Radar Station"),
+            new MilitaryParcelDef(ServiceType.None45, "sam_battery", "SAM", "SAM Battery"),
+            new MilitaryParcelDef(ServiceType.None46, "artillery_firebase", "Arty", "Artillery Firebase"),
+            new MilitaryParcelDef(ServiceType.None47, "airfield", "Airfield", "Airfield"),
+            new MilitaryParcelDef(ServiceType.None48, "naval_pier", "Pier", "Naval Pier"),
+            new MilitaryParcelDef(ServiceType.None49, "frontier_fob", "FOB", "Frontier FOB")
+        };
+
+        private const string SidecarFileName = "civis-parcels.json";
+        private const float BottomBarButtonStepPx = 104f;
+
+        private readonly CivisMetropolisMod _mod;
+        private readonly ConditionalWeakTable<LotData, CivisParcelMeta> _parcelMetaTable = new ConditionalWeakTable<LotData, CivisParcelMeta>();
+        private readonly Dictionary<int, CivisParcelMeta> _metaByLotIndex = new Dictionary<int, CivisParcelMeta>();
+        private readonly HashSet<ServiceType> _reservedSlots = new HashSet<ServiceType>();
+
+        private GameObject _bottomButtonGo;
+        private GameObject _civisSubBarGo;
+        private GameObject _censusCardGo;
+        private TextMeshProUGUI _censusCardTitle;
+        private TextMeshProUGUI _censusCardBody;
+        private LotUnit _lastInspectedLot;
+        private ServiceType _activeParcelSlot = ServiceType.None;
+        private bool _lotEventsSubscribed;
+        private bool _disposed;
+
+        public bool IsInstalled { get; private set; }
+        public int ReservedSlotCount => _reservedSlots.Count;
+
+        public NativeCivisBottomToolbar(CivisMetropolisMod mod)
+        {
+            _mod = mod ?? throw new ArgumentNullException(nameof(mod));
+        }
+
+        public bool TryInstall(Sprite iconSprite)
+        {
+            if (_disposed || IsInstalled)
+            {
+                return IsInstalled;
+            }
+
+            RegisterReservedServiceSlots();
+            SubscribeLotEvents();
+
+            try
+            {
+                if (ToolManager._ == null || ToolManager._.bottom_R == null || ToolManager._.bottomRight == null)
+                {
+                    return false;
+                }
+
+                InstallBottomBarButton(iconSprite);
+                InstallBottomRightSubBar();
+                IsInstalled = _bottomButtonGo != null && _civisSubBarGo != null;
+
+                if (IsInstalled)
+                {
+                    _mod.Log("[CivisMetropolis] NativeCivisBottomToolbar installed in ToolManager._.bottom_R ("
+                        + _reservedSlots.Count + " ServiceType slots reserved).");
+                }
+
+                return IsInstalled;
+            }
+            catch (Exception ex)
+            {
+                _mod.LogWarning("[CivisMetropolis] NativeCivisBottomToolbar install deferred: " + ex.Message);
+                return false;
+            }
+        }
+
+        public void SetCivisSubBarActive(bool active)
+        {
+            if (_civisSubBarGo != null)
+            {
+                _civisSubBarGo.SetActive(active);
+            }
+        }
+
+        public void OnNativeToolsClosed()
+        {
+            _activeParcelSlot = ServiceType.None;
+        }
+
+        public void ToggleCivisNativeBar()
+        {
+            if (IsInstalled && ToolManager._ != null)
+            {
+                ToolManager._.SwitchTool(NativeToolbarAndParcelShim.CivisToolButtonId);
+            }
+            else
+            {
+                _mod.ToggleCivisTool();
+            }
+        }
+
+        /// <summary>
+        /// Polled lightly from CivisHotkeyController.Update() to show/hide the contextual
+        /// Civis Facility Card beneath Census when the player clicks a military parcel.
+        /// </summary>
+        public void TickCensusCard()
+        {
+            if (_disposed || Census._ == null)
+            {
+                return;
+            }
+
+            LotUnit current = null;
+            try
+            {
+                current = Census._.GetCurrentCensusLot();
+            }
+            catch
+            {
+                return;
+            }
+
+            if (ReferenceEquals(current, _lastInspectedLot))
+            {
+                return;
+            }
+
+            _lastInspectedLot = current;
+            if (current == null || current.data == null)
+            {
+                if (_censusCardGo != null)
+                {
+                    _censusCardGo.SetActive(false);
+                }
+                return;
+            }
+
+            CivisParcelMeta meta = GetParcelMeta(current.data);
+            if (meta == null && NativeToolbarAndParcelShim.IsCivisServiceSlot((ServiceType)current.data.service))
+            {
+                MilitaryParcelDef def = FindParcelDef((ServiceType)current.data.service);
+                meta = new CivisParcelMeta
+                {
+                    PolityId = LivingWorldController.PlayerPolityId,
+                    SiteId = 0u,
+                    StructureId = def.StructureId,
+                    ServiceSlot = def.Slot,
+                    DisplayName = def.DisplayName
+                };
+                AttachParcelMeta(current.data, meta);
+            }
+
+            if (meta == null)
+            {
+                if (_censusCardGo != null)
+                {
+                    _censusCardGo.SetActive(false);
+                }
+                return;
+            }
+
+            ShowCensusFacilityCard(meta);
+        }
+
+        public void SaveSidecar(string saveFolder)
+        {
+            if (string.IsNullOrWhiteSpace(saveFolder) || _metaByLotIndex.Count == 0)
+            {
+                return;
+            }
+
+            try
+            {
+                var file = new CivisParcelSidecarFile();
+                foreach (KeyValuePair<int, CivisParcelMeta> kv in _metaByLotIndex)
+                {
+                    float cx = 0f;
+                    float cz = 0f;
+                    if (LotManager._ != null && LotManager.lots != null && kv.Key >= 0 && kv.Key < LotManager.lots.Length)
+                    {
+                        LotUnit lu = LotManager.lots[kv.Key];
+                        if (lu != null && lu.data != null)
+                        {
+                            cx = lu.data.center.x;
+                            cz = lu.data.center.z;
+                        }
+                    }
+
+                    file.entries.Add(new CivisParcelSidecarEntry
+                    {
+                        lotIndex = kv.Key,
+                        centerX = cx,
+                        centerZ = cz,
+                        polityId = kv.Value.PolityId,
+                        siteId = kv.Value.SiteId,
+                        structureId = kv.Value.StructureId ?? string.Empty,
+                        serviceSlot = (int)kv.Value.ServiceSlot,
+                        displayName = kv.Value.DisplayName ?? string.Empty
+                    });
+                }
+
+                string path = Path.Combine(saveFolder, SidecarFileName);
+                File.WriteAllText(path, JsonUtility.ToJson(file, true));
+            }
+            catch (Exception ex)
+            {
+                _mod.LogWarning("[CivisMetropolis] Failed to save civis-parcels.json: " + ex.Message);
+            }
+        }
+
+        public void LoadSidecar(string saveFolder)
+        {
+            if (string.IsNullOrWhiteSpace(saveFolder))
+            {
+                return;
+            }
+
+            try
+            {
+                string path = Path.Combine(saveFolder, SidecarFileName);
+                if (!File.Exists(path))
+                {
+                    return;
+                }
+
+                string json = File.ReadAllText(path);
+                CivisParcelSidecarFile file = JsonUtility.FromJson<CivisParcelSidecarFile>(json);
+                if (file == null || file.entries == null || LotManager.lots == null)
+                {
+                    return;
+                }
+
+                for (int i = 0; i < file.entries.Count; i++)
+                {
+                    CivisParcelSidecarEntry e = file.entries[i];
+                    if (e == null || e.lotIndex < 0 || e.lotIndex >= LotManager.lots.Length)
+                    {
+                        continue;
+                    }
+
+                    LotUnit lu = LotManager.lots[e.lotIndex];
+                    if (lu == null || lu.data == null)
+                    {
+                        continue;
+                    }
+
+                    float dx = lu.data.center.x - e.centerX;
+                    float dz = lu.data.center.z - e.centerZ;
+                    if (dx * dx + dz * dz > 0.25f)
+                    {
+                        continue;
+                    }
+
+                    AttachParcelMeta(lu.data, new CivisParcelMeta
+                    {
+                        PolityId = e.polityId,
+                        SiteId = e.siteId,
+                        StructureId = e.structureId,
+                        ServiceSlot = (ServiceType)e.serviceSlot,
+                        DisplayName = e.displayName
+                    });
+                }
+            }
+            catch (Exception ex)
+            {
+                _mod.LogWarning("[CivisMetropolis] Failed to load civis-parcels.json: " + ex.Message);
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            IsInstalled = false;
+            UnsubscribeLotEvents();
+
+            if (_bottomButtonGo != null)
+            {
+                try { UnityEngine.Object.Destroy(_bottomButtonGo); } catch { }
+                _bottomButtonGo = null;
+            }
+
+            if (_civisSubBarGo != null)
+            {
+                try { UnityEngine.Object.Destroy(_civisSubBarGo); } catch { }
+                _civisSubBarGo = null;
+            }
+
+            if (_censusCardGo != null)
+            {
+                try { UnityEngine.Object.Destroy(_censusCardGo); } catch { }
+                _censusCardGo = null;
+            }
+
+            _metaByLotIndex.Clear();
+            _reservedSlots.Clear();
+            _lastInspectedLot = null;
+        }
+
+        private void RegisterReservedServiceSlots()
+        {
+            _reservedSlots.Clear();
+            try
+            {
+                ServiceTypeData[] table = EstateUtils.serviceTypeData;
+                if (table == null)
+                {
+                    return;
+                }
+
+                for (int i = 0; i < MilitaryParcels.Length; i++)
+                {
+                    MilitaryParcelDef def = MilitaryParcels[i];
+                    int idx = (int)def.Slot;
+                    if (idx < 0 || idx >= table.Length)
+                    {
+                        continue;
+                    }
+
+                    // Collision check: only claim slot if unassigned (LEI with empty locKey or already ours)
+                    ServiceTypeData existing = table[idx];
+                    if (existing.estateType == EstateType.LEI && string.IsNullOrEmpty(existing.locKey))
+                    {
+                        _reservedSlots.Add(def.Slot);
+                    }
+                }
+            }
+            catch
+            {
+                // Fail-soft if EstateUtils not ready
+            }
+        }
+
+        private void InstallBottomBarButton(Sprite iconSprite)
+        {
+            RectTransform bottomR = ToolManager._.bottom_R != null ? ToolManager._.bottom_R.GetComponent<RectTransform>() : null;
+            Button templateBtn = null;
+            float maxX = float.MinValue;
+            float refY = -12f;
+
+            for (int i = 0; i < bottomR.childCount; i++)
+            {
+                Transform child = bottomR.GetChild(i);
+                if (child == null || !child.gameObject.activeSelf)
+                {
+                    continue;
+                }
+
+                Button btn = child.GetComponent<Button>();
+                RectTransform rt = child as RectTransform;
+                if (btn == null || rt == null)
+                {
+                    continue;
+                }
+
+                if (rt.anchoredPosition.x > maxX)
+                {
+                    maxX = rt.anchoredPosition.x;
+                    refY = rt.anchoredPosition.y;
+                }
+
+                if (templateBtn == null)
+                {
+                    templateBtn = btn;
+                }
+            }
+
+            if (templateBtn == null)
+            {
+                return;
+            }
+
+            _bottomButtonGo = UnityEngine.Object.Instantiate(templateBtn.gameObject, bottomR);
+            _bottomButtonGo.name = NativeToolbarAndParcelShim.CivisToolButtonId;
+            _bottomButtonGo.SetActive(true);
+
+            RectTransform civisRt = _bottomButtonGo.GetComponent<RectTransform>();
+            if (civisRt != null)
+            {
+                civisRt.anchoredPosition = new Vector2(maxX + BottomBarButtonStepPx, refY);
+            }
+
+            Button civisBtn = _bottomButtonGo.GetComponent<Button>();
+            if (civisBtn != null)
+            {
+                civisBtn.onClick.RemoveAllListeners();
+                civisBtn.onClick.AddListener(() => ToolManager._.SwitchTool(NativeToolbarAndParcelShim.CivisToolButtonId));
+
+                if (iconSprite != null)
+                {
+                    Image img = civisBtn.GetComponent<Image>();
+                    if (img != null)
+                    {
+                        img.sprite = iconSprite;
+                    }
+                }
+
+                RegisterInToolsSpriteGroup(civisBtn, iconSprite);
+            }
+        }
+
+        private static void RegisterInToolsSpriteGroup(Button civisBtn, Sprite iconSprite)
+        {
+            ButtonSpriteGroup group = ToolManager._.toolsSpriteGroup;
+            if (group == null || group.buttons == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < group.buttons.Length; i++)
+            {
+                if (string.Equals(group.buttons[i].buttonID, NativeToolbarAndParcelShim.CivisToolButtonId, StringComparison.Ordinal))
+                {
+                    group.buttons[i].button = civisBtn;
+                    return;
+                }
+            }
+
+            var resized = new ButtonSpriteGroup.GroupButton[group.buttons.Length + 1];
+            Array.Copy(group.buttons, resized, group.buttons.Length);
+            resized[group.buttons.Length] = new ButtonSpriteGroup.GroupButton
+            {
+                buttonID = NativeToolbarAndParcelShim.CivisToolButtonId,
+                button = civisBtn,
+                activeSprite = iconSprite,
+                inactiveSprite = iconSprite
+            };
+            group.buttons = resized;
+        }
+
+        private void InstallBottomRightSubBar()
+        {
+            RectTransform bottomRight = ToolManager._.bottomRight;
+            _civisSubBarGo = new GameObject("civisParent", typeof(RectTransform), typeof(HorizontalLayoutGroup));
+            _civisSubBarGo.transform.SetParent(bottomRight, false);
+
+            RectTransform rt = _civisSubBarGo.GetComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0f, 0f);
+            rt.anchorMax = new Vector2(1f, 1f);
+            rt.offsetMin = new Vector2(16f, 12f);
+            rt.offsetMax = new Vector2(-16f, -12f);
+
+            HorizontalLayoutGroup layout = _civisSubBarGo.GetComponent<HorizontalLayoutGroup>();
+            layout.spacing = 6f;
+            layout.childAlignment = TextAnchor.MiddleLeft;
+            layout.childControlWidth = false;
+            layout.childControlHeight = false;
+            layout.childForceExpandWidth = false;
+            layout.childForceExpandHeight = false;
+
+            // 10 Core Military & Logistics Parcel buttons
+            for (int i = 0; i < MilitaryParcels.Length; i++)
+            {
+                MilitaryParcelDef def = MilitaryParcels[i];
+                AddSubBarButton(_civisSubBarGo.transform, def.ShortLabel, 74f, () => SelectMilitaryParcelTool(def));
+            }
+
+            // Territory & Geopolitics shortcuts
+            AddSubBarButton(_civisSubBarGo.transform, "Overlay", 72f, () => _mod.ToggleTerritoryOverlay());
+            AddSubBarButton(_civisSubBarGo.transform, "Diplomacy", 86f, () => _mod.ToggleDiplomacyDrawer());
+            AddSubBarButton(_civisSubBarGo.transform, "Sandbox", 76f, () => _mod.ToggleCivisTool());
+
+            _civisSubBarGo.SetActive(false);
+        }
+
+        private static void AddSubBarButton(Transform parent, string label, float width, Action onClick)
+        {
+            var go = new GameObject("CivisBtn_" + label, typeof(RectTransform), typeof(Image), typeof(Button));
+            go.transform.SetParent(parent, false);
+
+            RectTransform rt = go.GetComponent<RectTransform>();
+            rt.sizeDelta = new Vector2(width, 36f);
+
+            Image bg = go.GetComponent<Image>();
+            bg.color = new Color(0.14f, 0.20f, 0.29f, 0.94f);
+
+            Button btn = go.GetComponent<Button>();
+            btn.targetGraphic = bg;
+            btn.onClick.AddListener(() => onClick?.Invoke());
+
+            var txtGo = new GameObject("Label", typeof(RectTransform), typeof(TextMeshProUGUI));
+            txtGo.transform.SetParent(go.transform, false);
+            RectTransform trt = txtGo.GetComponent<RectTransform>();
+            trt.anchorMin = Vector2.zero;
+            trt.anchorMax = Vector2.one;
+            trt.offsetMin = Vector2.zero;
+            trt.offsetMax = Vector2.zero;
+
+            TextMeshProUGUI tmp = txtGo.GetComponent<TextMeshProUGUI>();
+            tmp.text = label;
+            tmp.fontSize = 13f;
+            tmp.alignment = TextAlignmentOptions.Center;
+            tmp.color = Color.white;
+        }
+
+        private void SelectMilitaryParcelTool(MilitaryParcelDef def)
+        {
+            _activeParcelSlot = def.Slot;
+            if (_mod.GodTool != null)
+            {
+                _mod.GodTool.SelectedFacilityId = def.StructureId;
+                _mod.GodTool.Mode = CivisMapToolMode.BuildFacility;
+                SGModAPI.OpenTool(_mod.GodTool);
+                SGModAPI.Notify("Civis Parcel Ready: " + def.DisplayName + " (click owned tile to construct)", 3f);
+            }
+        }
+
+        private void SubscribeLotEvents()
+        {
+            if (_lotEventsSubscribed)
+            {
+                return;
+            }
+
+            SGModAPI.LotBuilt += OnLotBuilt;
+            SGModAPI.LotRemoved += OnLotRemoved;
+            _lotEventsSubscribed = true;
+        }
+
+        private void UnsubscribeLotEvents()
+        {
+            if (!_lotEventsSubscribed)
+            {
+                return;
+            }
+
+            SGModAPI.LotBuilt -= OnLotBuilt;
+            SGModAPI.LotRemoved -= OnLotRemoved;
+            _lotEventsSubscribed = false;
+        }
+
+        private void OnLotBuilt(LotUnit lot)
+        {
+            if (_disposed || lot == null || lot.data == null)
+            {
+                return;
+            }
+
+            ServiceType svc = (ServiceType)lot.data.service;
+            if (!NativeToolbarAndParcelShim.IsCivisServiceSlot(svc))
+            {
+                return;
+            }
+
+            if (_mod.Controller == null || !_mod.Controller.IsInitialized || _mod.EconomyBridge?.Engine == null)
+            {
+                return;
+            }
+
+            MilitaryParcelDef def = FindParcelDef(svc);
+            TileCoord tile = _mod.Controller.Grid.WorldToTile(new Vec3(lot.data.center.x, lot.data.center.y, lot.data.center.z));
+            uint playerId = LivingWorldController.PlayerPolityId;
+            uint siteId = 2000u + (uint)Mathf.Max(0, lot.data.lotIndex);
+            uint primaryDepot = _mod.EconomyBridge.FindPolitySupplyDepotOrHq(playerId);
+
+            FacilityInstance inst = _mod.EconomyBridge.Engine.RegisterFacility(
+                polityId: playerId,
+                siteId: siteId,
+                structureId: def.StructureId,
+                displayName: def.DisplayName + " #" + siteId.ToString(CultureInfo.InvariantCulture),
+                tile: tile,
+                isCoastal: _mod.FacilityBridge != null && _mod.FacilityBridge.IsTileCoastal(_mod.Controller.Grid, tile),
+                roadDistanceToHousingMeters: 250,
+                accessRoadEdgeId: string.Empty,
+                primarySupplyDepotSiteId: primaryDepot,
+                alreadyConstructed: true);
+
+            _mod.EconomyBridge.ConnectFacilityToRoadGraph(inst);
+
+            AttachParcelMeta(lot.data, new CivisParcelMeta
+            {
+                PolityId = playerId,
+                SiteId = siteId,
+                StructureId = def.StructureId,
+                ServiceSlot = svc,
+                DisplayName = def.DisplayName
+            });
+        }
+
+        private void OnLotRemoved(LotUnit lot)
+        {
+            if (_disposed || lot == null || lot.data == null)
+            {
+                return;
+            }
+
+            _metaByLotIndex.Remove(lot.data.lotIndex);
+        }
+
+        private void AttachParcelMeta(LotData data, CivisParcelMeta meta)
+        {
+            if (data == null || meta == null)
+            {
+                return;
+            }
+
+            _parcelMetaTable.Remove(data);
+            _parcelMetaTable.Add(data, meta);
+            if (data.lotIndex >= 0)
+            {
+                _metaByLotIndex[data.lotIndex] = meta;
+            }
+        }
+
+        private CivisParcelMeta GetParcelMeta(LotData data)
+        {
+            if (data == null)
+            {
+                return null;
+            }
+
+            if (_parcelMetaTable.TryGetValue(data, out CivisParcelMeta meta))
+            {
+                return meta;
+            }
+
+            if (data.lotIndex >= 0 && _metaByLotIndex.TryGetValue(data.lotIndex, out CivisParcelMeta byIndex))
+            {
+                _parcelMetaTable.Add(data, byIndex);
+                return byIndex;
+            }
+
+            return null;
+        }
+
+        private void ShowCensusFacilityCard(CivisParcelMeta meta)
+        {
+            if (_censusCardGo == null)
+            {
+                Transform parent = Census._ != null ? Census._.transform : SGModUIResources._?.parent;
+                if (parent == null)
+                {
+                    return;
+                }
+
+                _censusCardGo = new GameObject("CivisFacilityCensusCard", typeof(RectTransform), typeof(Image));
+                _censusCardGo.transform.SetParent(parent, false);
+
+                RectTransform rt = _censusCardGo.GetComponent<RectTransform>();
+                rt.anchorMin = new Vector2(0.5f, 0f);
+                rt.anchorMax = new Vector2(0.5f, 0f);
+                rt.pivot = new Vector2(0.5f, 1f);
+                rt.anchoredPosition = new Vector2(0f, -8f);
+                rt.sizeDelta = new Vector2(300f, 84f);
+
+                Image bg = _censusCardGo.GetComponent<Image>();
+                bg.color = new Color(0.09f, 0.13f, 0.19f, 0.94f);
+
+                var titleGo = new GameObject("Title", typeof(RectTransform), typeof(TextMeshProUGUI));
+                titleGo.transform.SetParent(_censusCardGo.transform, false);
+                RectTransform trt = titleGo.GetComponent<RectTransform>();
+                trt.anchorMin = new Vector2(0f, 0.58f);
+                trt.anchorMax = new Vector2(1f, 1f);
+                trt.offsetMin = new Vector2(10f, 0f);
+                trt.offsetMax = new Vector2(-10f, -4f);
+                _censusCardTitle = titleGo.GetComponent<TextMeshProUGUI>();
+                _censusCardTitle.fontSize = 14f;
+                _censusCardTitle.fontStyle = FontStyles.Bold;
+                _censusCardTitle.color = new Color(0.95f, 0.85f, 0.45f, 1f);
+
+                var bodyGo = new GameObject("Body", typeof(RectTransform), typeof(TextMeshProUGUI));
+                bodyGo.transform.SetParent(_censusCardGo.transform, false);
+                RectTransform brt = bodyGo.GetComponent<RectTransform>();
+                brt.anchorMin = new Vector2(0f, 0f);
+                brt.anchorMax = new Vector2(1f, 0.58f);
+                brt.offsetMin = new Vector2(10f, 6f);
+                brt.offsetMax = new Vector2(-10f, 0f);
+                _censusCardBody = bodyGo.GetComponent<TextMeshProUGUI>();
+                _censusCardBody.fontSize = 12f;
+                _censusCardBody.color = Color.white;
+            }
+
+            _censusCardTitle.text = "CIVIS FACILITY: " + (meta.DisplayName ?? meta.StructureId);
+            _censusCardBody.text = "Role: " + meta.StructureId
+                + "  |  Slot: " + meta.ServiceSlot
+                + "\nPolity #" + meta.PolityId + "  |  Status: OPERATIONAL";
+            _censusCardGo.SetActive(true);
+        }
+
+        private static MilitaryParcelDef FindParcelDef(ServiceType slot)
+        {
+            for (int i = 0; i < MilitaryParcels.Length; i++)
+            {
+                if (MilitaryParcels[i].Slot == slot)
+                {
+                    return MilitaryParcels[i];
+                }
+            }
+
+            return MilitaryParcels[0];
+        }
+    }
+}

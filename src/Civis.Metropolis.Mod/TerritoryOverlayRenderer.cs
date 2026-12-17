@@ -187,18 +187,22 @@ namespace Civis.Metropolis.Mod
                 _territoryDraw.Line(from, to, color, BorderLineWidthMeters);
             }
 
-            IReadOnlyList<SiteMarker> markers = snapshot.SiteMarkers;
-            for (int i = 0; i < markers.Count; i++)
+            bool showStrategicSiteRings = mapMode != CivisMapMode.Off && !IsCameraZoomedIn();
+            if (showStrategicSiteRings)
             {
-                SiteMarker marker = markers[i];
-                Color color = ParseColor(marker.ColorHex, Color.yellow);
-                Vector3 center = new Vector3(marker.X, SampleGroundY(marker.X, marker.Z), marker.Z);
-                float radius = ResolveSiteRingRadius(marker.SiteType);
-                float markerSize = marker.SiteType == SiteType.MainHQ ? 22f : 14f;
+                IReadOnlyList<SiteMarker> markers = snapshot.SiteMarkers;
+                for (int i = 0; i < markers.Count; i++)
+                {
+                    SiteMarker marker = markers[i];
+                    Color color = ParseColor(marker.ColorHex, Color.yellow);
+                    Vector3 center = new Vector3(marker.X, SampleGroundY(marker.X, marker.Z), marker.Z);
+                    float radius = ResolveSiteRingRadius(marker.SiteType);
+                    float markerSize = marker.SiteType == SiteType.MainHQ ? 22f : 14f;
 
-                _territoryDraw.Circle(center, radius, color, SiteCircleWidthMeters);
-                _territoryDraw.Marker(center, color, markerSize);
-                _territoryDraw.Label(center + Vector3.up * 12f, marker.Label, Color.white);
+                    _territoryDraw.Circle(center, radius, color, SiteCircleWidthMeters);
+                    _territoryDraw.Marker(center, color, markerSize);
+                    _territoryDraw.Label(center + Vector3.up * 12f, marker.Label, Color.white);
+                }
             }
 
             IReadOnlyList<PolityLabel> labels = snapshot.PolityLabels;
@@ -361,6 +365,19 @@ namespace Civis.Metropolis.Mod
             }
 
             _pulses.Clear();
+        }
+
+        private static bool IsCameraZoomedIn()
+        {
+            Camera cam = Camera.main;
+            if (cam == null)
+            {
+                return false;
+            }
+
+            Vector3 pos = cam.transform.position;
+            float groundY = SampleGroundY(pos.x, pos.z) - GroundElevationOffset;
+            return (pos.y - groundY) < 260f;
         }
 
         private static float SampleGroundY(float x, float z)

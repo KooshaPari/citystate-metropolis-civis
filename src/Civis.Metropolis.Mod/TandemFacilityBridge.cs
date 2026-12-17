@@ -25,11 +25,7 @@ namespace Civis.Metropolis.Mod
 
         private readonly CivisMetropolisMod _mod;
         private readonly List<object> _vpigPropOwnerKeys = new List<object>();
-        private readonly List<Material> _ownedMaterials = new List<Material>();
-        private readonly List<Mesh> _ownedMeshes = new List<Mesh>();
-        private readonly Dictionary<uint, GameObject> _facilityVisuals = new Dictionary<uint, GameObject>();
-        private readonly Dictionary<string, Set> _styleToBuildingSet = new Dictionary<string, Set>(StringComparer.OrdinalIgnoreCase);
-        private readonly List<Set> _fallbackBuildingSets = new List<Set>();
+        private readonly Dictionary<uint, LotUnit> _facilityLots = new Dictionary<uint, LotUnit>();
         private readonly List<PropDefinition> _decorativeProps = new List<PropDefinition>();
 
         private GameObject _rootObject;
@@ -38,7 +34,7 @@ namespace Civis.Metropolis.Mod
         public GameCapabilityCatalog BaseCatalog { get; private set; }
         public GameCapabilityCatalog MergedCatalog { get; private set; }
         public HostCapabilityProfile HostProfile { get; private set; }
-        public int RenderedFacilityCount => _facilityVisuals.Count;
+        public int RenderedFacilityCount => _facilityLots.Count;
         public int RegisteredVpigPropCount => _vpigPropOwnerKeys.Count;
 
         public TandemFacilityBridge(CivisMetropolisMod mod, GameCapabilityCatalog baseCatalog)
@@ -146,7 +142,7 @@ namespace Civis.Metropolis.Mod
                 return false;
             }
 
-            if (_facilityVisuals.ContainsKey(facility.SiteId))
+            if (_facilityLots.ContainsKey(facility.SiteId))
             {
                 return true;
             }
@@ -168,16 +164,16 @@ namespace Civis.Metropolis.Mod
             float wy = SafeGroundHeight(wx, wz);
             Vector3 worldPos = new Vector3(wx, wy, wz);
 
-            GameObject go = BuildModularFacilityObject(facility, def, worldPos, factionColor);
-            if (go != null)
+            LotUnit lu = SpawnDetachedFacilityLot(facility, def, worldPos);
+            if (lu != null)
             {
-                _facilityVisuals[facility.SiteId] = go;
+                _facilityLots[facility.SiteId] = lu;
             }
 
             // Register lightweight GPU-instanced perimeter props strictly via VPIGPropManager
             // (bypasses DataManager._.allProps and LotManager.propAreaData => $0 player upkeep!)
             RegisterDecorativeVpigProps(facility, def, worldPos);
-            return go != null;
+            return lu != null;
         }
 
         /// <summary>
@@ -279,32 +275,11 @@ namespace Civis.Metropolis.Mod
             }
             _vpigPropOwnerKeys.Clear();
 
-            foreach (GameObject go in _facilityVisuals.Values)
+            foreach (LotUnit lu in _facilityLots.Values)
             {
-                if (go != null)
-                {
-                    try { UnityEngine.Object.Destroy(go); } catch { }
-                }
+                DetachedVpigLotSpawner.UnregisterAndDestroy(lu);
             }
-            _facilityVisuals.Clear();
-
-            for (int i = 0; i < _ownedMaterials.Count; i++)
-            {
-                if (_ownedMaterials[i] != null)
-                {
-                    try { UnityEngine.Object.Destroy(_ownedMaterials[i]); } catch { }
-                }
-            }
-            _ownedMaterials.Clear();
-
-            for (int i = 0; i < _ownedMeshes.Count; i++)
-            {
-                if (_ownedMeshes[i] != null)
-                {
-                    try { UnityEngine.Object.Destroy(_ownedMeshes[i]); } catch { }
-                }
-            }
-            _ownedMeshes.Clear();
+            _facilityLots.Clear();
 
             if (_rootObject != null)
             {
@@ -312,88 +287,70 @@ namespace Civis.Metropolis.Mod
                 _rootObject = null;
             }
 
-            _styleToBuildingSet.Clear();
-            _fallbackBuildingSets.Clear();
             _decorativeProps.Clear();
         }
 
-        private GameObject BuildModularFacilityObject(
+        private LotUnit SpawnDetachedFacilityLot(
             FacilityInstance facility,
             InfrastructureDefinition def,
-            Vector3 worldPos,
-            Color factionColor)
+            Vector3 worldPos)
         {
-            Set buildingSet = ResolveBuildingSet(def.PreferredStructureStyle);
             int footprintCells = Mathf.Clamp(Mathf.RoundToInt(def.FootprintMeters / BuildingCellSizeMeters), 2, 5);
-            int floors = ResolveFloorsForRole(def.Role);
+            byte floors = (byte)Mathf.Clamp(ResolveFloorsForRole(def.Role), 1, 5);
+            Quaternion rot = Quaternion.Euler(0f, (facility.SiteId * 90u) % 360u, 0f);
+            ResolveEstateAndServiceForRole(def.Role, out EstateType estate, out ServiceType service);
 
-            Mesh combinedMesh = null;
-            Material clonedMat = null;
+            float halfOffset = (footprintCells - 1) * 0.5f * BuildingCellSizeMeters;
+            Vector3 origin = worldPos - (rot * Vector3.right * halfOffset) - (rot * Vector3.forward * halfOffset);
+            byte paletteIdx = (byte)((facility.PolityId * 7u + facility.SiteId) % 12u);
 
-            if (buildingSet != null && buildingSet.material != null)
+            return DetachedVpigLotSpawner.SpawnDetachedVpigParcel(
+                parent: _rootObject.transform,
+                name: "CivisFacility_" + facility.PolityId + "_" + def.Id + "_" + facility.SiteId,
+                originWorld: origin,
+                lotRotation: rot,
+                cols: footprintCells,
+                rows: footprintCells,
+                estate: estate,
+                service: service,
+                floorsReal: floors,
+                preferredSetIndex: -1,
+                wallPaletteIndex: paletteIdx,
+                buildMask: null,
+                includeGroundApron: true,
+                maxAllowedSlopeMeters: 14f);
+        }
+
+        private static void ResolveEstateAndServiceForRole(
+            InfrastructureRole role,
+            out EstateType estate,
+            out ServiceType service)
+        {
+            switch (role)
             {
-                combinedMesh = CombineModularSetMesh(buildingSet, footprintCells, floors);
-                if (combinedMesh != null)
-                {
-                    clonedMat = new Material(buildingSet.material)
-                    {
-                        name = "CivisFacilityMat_" + def.Id + "_" + facility.SiteId,
-                        enableInstancing = true
-                    };
-                    _ownedMaterials.Add(clonedMat);
-                }
+                case InfrastructureRole.CivicAdmin:
+                    estate = EstateType.POL;
+                    service = ServiceType.Police;
+                    break;
+                case InfrastructureRole.InfantryTraining:
+                    estate = EstateType.POL;
+                    service = ServiceType.Police;
+                    break;
+                case InfrastructureRole.Industry:
+                case InfrastructureRole.AirOperations:
+                case InfrastructureRole.NavalOperations:
+                    estate = EstateType.BI;
+                    service = ServiceType.None;
+                    break;
+                case InfrastructureRole.Housing:
+                    estate = EstateType.BR;
+                    service = ServiceType.None;
+                    break;
+                default:
+                    estate = EstateType.BI;
+                    service = ServiceType.None;
+                    break;
             }
-
-            if (combinedMesh == null)
-            {
-                combinedMesh = BuildProceduralFacilityMesh(footprintCells * BuildingCellSizeMeters, floors * 4.5f);
-                Material template = Assets._ != null ? Assets._.construction : null;
-                if (template != null)
-                {
-                    clonedMat = CreateTintedMaterial(template, "CivisFacilityFallback_" + facility.SiteId, clearTexture: true);
-                    _ownedMaterials.Add(clonedMat);
-                }
-            }
-
-            if (combinedMesh == null || clonedMat == null)
-            {
-                return null;
-            }
-
-            _ownedMeshes.Add(combinedMesh);
-
-            var go = new GameObject("CivisFacility_" + facility.PolityId + "_" + def.Id + "_" + facility.SiteId);
-            go.transform.SetParent(_rootObject.transform, false);
-            go.transform.position = worldPos;
-            go.transform.rotation = Quaternion.Euler(0f, (facility.SiteId * 90u) % 360u, 0f);
-
-            MeshFilter mf = go.AddComponent<MeshFilter>();
-            mf.sharedMesh = combinedMesh;
-
-            MeshRenderer mr = go.AddComponent<MeshRenderer>();
-            mr.sharedMaterial = clonedMat;
-            mr.shadowCastingMode = ShadowCastingMode.On;
-            mr.receiveShadows = true;
-
-            // Subtle faction accent via MaterialPropertyBlock (respecting _BColor/_RColor/_Tint/_BaseColor)
-            var mpb = new MaterialPropertyBlock();
-            Color accent = Color.Lerp(Color.white, factionColor, 0.45f);
-            if (clonedMat.HasProperty("_RColor"))
-            {
-                mpb.SetColor("_RColor", factionColor);
-            }
-            if (clonedMat.HasProperty("_BColor"))
-            {
-                mpb.SetColor("_BColor", accent);
-            }
-            int tintProp = ResolveColorPropertyId(clonedMat);
-            if (clonedMat.HasProperty(tintProp))
-            {
-                mpb.SetColor(tintProp, accent);
-            }
-            mr.SetPropertyBlock(mpb);
-
-            return go;
         }
 
         private void RegisterDecorativeVpigProps(
@@ -448,8 +405,6 @@ namespace Civis.Metropolis.Mod
 
         private void DiscoverBuildingSetsAndProps(out List<string> availablePrefabs)
         {
-            _styleToBuildingSet.Clear();
-            _fallbackBuildingSets.Clear();
             _decorativeProps.Clear();
             availablePrefabs = new List<string>();
 
@@ -457,6 +412,7 @@ namespace Civis.Metropolis.Mod
             {
                 if (Assets._ != null && Assets._.allBuildingSets != null)
                 {
+                    var seenStyles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     for (int i = 0; i < Assets._.allBuildingSets.Length; i++)
                     {
                         BuildingSets bs = Assets._.allBuildingSets[i];
@@ -465,28 +421,11 @@ namespace Civis.Metropolis.Mod
                             continue;
                         }
 
-                        Set chosen = null;
-                        for (int s = 0; s < bs.lod0Sets.Length; s++)
-                        {
-                            if (bs.lod0Sets[s] != null && bs.lod0Sets[s].material != null)
-                            {
-                                chosen = bs.lod0Sets[s];
-                                break;
-                            }
-                        }
-
-                        if (chosen == null)
-                        {
-                            continue;
-                        }
-
-                        _fallbackBuildingSets.Add(chosen);
                         string styleKey = bs.service != 0
                             ? bs.service.ToString()
                             : bs.estate.ToString();
-                        if (!_styleToBuildingSet.ContainsKey(styleKey))
+                        if (seenStyles.Add(styleKey))
                         {
-                            _styleToBuildingSet[styleKey] = chosen;
                             availablePrefabs.Add(styleKey);
                         }
                     }
@@ -517,10 +456,26 @@ namespace Civis.Metropolis.Mod
                     for (int i = 0; i < PropsLibrary._.allProps.Count && _decorativeProps.Count < 16; i++)
                     {
                         PropDefinition p = PropsLibrary._.allProps[i];
-                        if (p != null && p.prefab != null && p.propSize >= 1 && p.propSize <= 4)
+                        if (p == null || p.prefab == null || p.propSize < 1 || p.propSize > 4)
                         {
-                            _decorativeProps.Add(p);
+                            continue;
                         }
+
+                        // Filter out mega-landmarks (maxXZ > 28m) and rural farm/forestry props
+                        Vector3 size = Vector3.one;
+                        MeshFilter mf = p.prefab.GetComponentInChildren<MeshFilter>();
+                        if (mf != null && mf.sharedMesh != null)
+                        {
+                            size = Vector3.Scale(mf.sharedMesh.bounds.size, mf.transform.lossyScale);
+                        }
+
+                        if (DetachedVpigLotSpawner.IsExcludedMegaLandmarkProp(p.prefab.name, size, isCoastal: false)
+                            || DetachedVpigLotSpawner.IsExcludedRuralSetName(p.prefab.name))
+                        {
+                            continue;
+                        }
+
+                        _decorativeProps.Add(p);
                     }
                 }
             }
@@ -528,114 +483,6 @@ namespace Civis.Metropolis.Mod
             {
                 // Optional decorative props; safe to skip
             }
-        }
-
-        private Set ResolveBuildingSet(string preferredStyle)
-        {
-            if (!string.IsNullOrWhiteSpace(preferredStyle)
-                && _styleToBuildingSet.TryGetValue(preferredStyle, out Set exact))
-            {
-                return exact;
-            }
-
-            if (_fallbackBuildingSets.Count > 0)
-            {
-                int idx = Math.Abs((preferredStyle ?? string.Empty).GetHashCode()) % _fallbackBuildingSets.Count;
-                return _fallbackBuildingSets[idx];
-            }
-
-            return null;
-        }
-
-        private static Mesh CombineModularSetMesh(Set set, int cells, int floors)
-        {
-            var combines = new List<CombineInstance>();
-            float blockHeight = 5f;
-            float halfSpan = (cells - 1) * BuildingCellSizeMeters * 0.5f;
-
-            for (int gx = 0; gx < cells; gx++)
-            {
-                for (int gz = 0; gz < cells; gz++)
-                {
-                    float lx = gx * BuildingCellSizeMeters - halfSpan;
-                    float lz = gz * BuildingCellSizeMeters - halfSpan;
-
-                    // Ground block
-                    GameObject groundPrefab = set.GetSubSetOrNull(0, 4) ?? set.GetSubSetOrNull(0, 5);
-                    AppendPrefabMeshes(combines, groundPrefab, new Vector3(lx, 0f, lz));
-
-                    // Middle floors
-                    for (int f = 1; f < floors; f++)
-                    {
-                        GameObject midPrefab = set.GetSubSetOrNull(2, 4) ?? groundPrefab;
-                        AppendPrefabMeshes(combines, midPrefab, new Vector3(lx, f * blockHeight, lz));
-                    }
-
-                    // Roof
-                    GameObject roofPrefab = set.GetSubSetOrNull(6, 4) ?? set.GetSubSetOrNull(6, 5);
-                    AppendPrefabMeshes(combines, roofPrefab, new Vector3(lx, floors * blockHeight, lz));
-                }
-            }
-
-            if (combines.Count == 0)
-            {
-                return null;
-            }
-
-            var mesh = new Mesh { name = "CivisModularFacility" };
-            mesh.indexFormat = IndexFormat.UInt32;
-            mesh.CombineMeshes(combines.ToArray(), mergeSubMeshes: true, useMatrices: true);
-            mesh.RecalculateBounds();
-            return mesh;
-        }
-
-        private static void AppendPrefabMeshes(List<CombineInstance> combines, GameObject prefab, Vector3 localOffset)
-        {
-            if (prefab == null)
-            {
-                return;
-            }
-
-            MeshFilter mf = prefab.GetComponentInChildren<MeshFilter>();
-            if (mf == null || mf.sharedMesh == null || !mf.sharedMesh.isReadable)
-            {
-                return;
-            }
-
-            combines.Add(new CombineInstance
-            {
-                mesh = mf.sharedMesh,
-                transform = Matrix4x4.TRS(localOffset, Quaternion.identity, Vector3.one)
-            });
-        }
-
-        private static Mesh BuildProceduralFacilityMesh(float widthMeters, float heightMeters)
-        {
-            float hx = widthMeters * 0.5f;
-            float hz = widthMeters * 0.5f;
-            float h = Mathf.Max(4f, heightMeters);
-
-            Vector3[] verts =
-            {
-                new Vector3(-hx, 0f, -hz), new Vector3( hx, 0f, -hz), new Vector3( hx, h, -hz), new Vector3(-hx, h, -hz),
-                new Vector3(-hx, 0f,  hz), new Vector3( hx, 0f,  hz), new Vector3( hx, h,  hz), new Vector3(-hx, h,  hz)
-            };
-
-            int[] tris =
-            {
-                0, 2, 1, 0, 3, 2,
-                5, 7, 4, 5, 6, 7,
-                4, 3, 0, 4, 7, 3,
-                1, 6, 5, 1, 2, 6,
-                3, 6, 2, 3, 7, 6
-            };
-
-            var mesh = new Mesh { name = "CivisFacilityBox" };
-            mesh.vertices = verts;
-            mesh.triangles = tris;
-            mesh.RecalculateNormals();
-            mesh.RecalculateBounds();
-            return mesh;
         }
 
         private static int ResolveFloorsForRole(InfrastructureRole role)
