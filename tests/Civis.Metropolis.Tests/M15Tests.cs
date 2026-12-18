@@ -26,6 +26,7 @@ namespace Civis.Metropolis.Tests
             run("M2M3_TandemSaveRoundTrip_AndInfrastructureCatalogLoad", () => TestTandemSaveRoundTripAndCatalog(repoRoot));
 
             run("M2M3_SaveCodec_CompactsLargeLedger_PreventsMaxFieldsPerBlockOverflow", () => TestSaveCodecLargeLedgerCompaction(repoRoot));
+            run("M2M3_SaveCodec_RejectsRootFieldOverflow_WithCapacityDiagnostic", () => TestSaveCodecRootFieldGuard(repoRoot));
         }
 
         private static void Assert(bool condition, string message)
@@ -957,6 +958,81 @@ namespace Civis.Metropolis.Tests
         }
 
 
+
+        private static void TestSaveCodecRootFieldGuard(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 20261218UL, cityId: "root-field-guard");
+
+            // Pinned Wsii.Civis.Core writes one root field per entity. 4200 units plus the
+            // controller's polities/sites/relations push the root above MaxFieldsPerBlock=4096.
+            const int extraUnits = 4200;
+            for (int i = 0; i < extraUnits; i++)
+            {
+                var unit = new UnitGroupState
+                {
+                    UnitId = (uint)(100000 + i),
+                    PolityId = LivingWorldController.PlayerPolityId,
+                    HomeSiteId = 100u,
+                    Tile = new TileCoord(i % 23, i % 23)
+                };
+                ctrl.World.Units.Add(unit.UnitId, unit);
+            }
+
+            int estimated = CivisMetropolisSaveCodec.EstimateRootFieldCount(ctrl.World);
+            Assert(estimated > CivisConstants.MaxFieldsPerBlock,
+                "Expected root-field estimate above " + CivisConstants.MaxFieldsPerBlock + ", got " + estimated);
+
+            var envelope = new CivisMetropolisSaveEnvelope
+            {
+                FormatVersion = CivisMetropolisSaveCodec.CurrentFormatVersion,
+                ModVersion = "0.3.0",
+                CoreCommitSha = CoreSelfCheck.PinnedCoreCommitSha,
+                ActivePackId = pack.PackId,
+                MapWorldSizeMeters = ctrl.Bounds.WorldSizeMeters,
+                MapGridDimension = ctrl.Grid.GridDimension,
+                MapIsExtended = ctrl.Bounds.IsExtendedMap,
+                MapBounds = ctrl.Bounds,
+                GodSandbox = ctrl.SandboxSettings.Clone(),
+                SettlementStates = ctrl.SnapshotSettlementStates(),
+                World = ctrl.World
+            };
+
+            // Fail closed with a clear diagnostic instead of throwing an opaque core error
+            // mid-write or silently truncating entities.
+            try
+            {
+                CivisMetropolisSaveCodec.Serialize(envelope);
+                throw new InvalidOperationException(
+                    "Expected CivisSaveCapacityException for " + estimated + " root fields, but Serialize succeeded.");
+            }
+            catch (CivisSaveCapacityException ex)
+            {
+                Assert(ex.Message.Contains("root-field capacity"),
+                    "Diagnostic must name the root-field capacity limit: " + ex.Message);
+                Assert(ex.Message.Contains(estimated.ToString()),
+                    "Diagnostic must include the estimated field count: " + ex.Message);
+            }
+
+            // Removing the overflowing units restores a lossless, backward-compatible save.
+            for (int i = 0; i < extraUnits; i++)
+            {
+                ctrl.World.Units.Remove((uint)(100000 + i));
+            }
+
+            Assert(CivisMetropolisSaveCodec.EstimateRootFieldCount(ctrl.World) <= CivisConstants.MaxFieldsPerBlock,
+                "World must fit after removing overflow entities.");
+
+            byte[] bytes = CivisMetropolisSaveCodec.Serialize(envelope);
+            CivisMetropolisSaveEnvelope restored = CivisMetropolisSaveCodec.Deserialize(bytes, CivisSaveLoadOptions.StrictTest());
+            Assert(restored.World.Units.Count == ctrl.World.Units.Count,
+                "Round-trip after guard must preserve every unit.");
+            Assert(restored.World.Polities.Count == ctrl.World.Polities.Count
+                && restored.World.Sites.Count == ctrl.World.Sites.Count
+                && restored.World.Relations.Count == ctrl.World.Relations.Count,
+                "Round-trip after guard must preserve polities, sites and relations.");
+        }
 
         private static string QuantizeKey(float x, float z)
         {
