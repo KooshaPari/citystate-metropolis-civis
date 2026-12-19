@@ -203,6 +203,15 @@ namespace Civis.Metropolis.CoreAdapter.Arsenal
 
     public sealed class UnitSpamProductionEngine
     {
+        // Passive resupply per industrial or supply site per day (integer bp math, Unity-free).
+        public const int DailySteelPerIndustrialSite = 6;
+        public const int DailyFuelPerIndustrialSite = 5;
+        public const int DailyMunitionsPerIndustrialSite = 8;
+        public const int DailyMunitionsPerSupplySite = 12;
+        public const int DailySteelPerSupplySite = 3;
+        public const int DailyFuelPerSupplySite = 4;
+        public const int ReplenishmentCapPerResource = 4000;
+
         private readonly ArsenalCatalog _catalog;
         private readonly DomainUnitCaps _caps;
         private readonly Dictionary<string, PolityResourceStock> _stocks;
@@ -247,6 +256,31 @@ namespace Civis.Metropolis.CoreAdapter.Arsenal
             }
 
             return stock;
+        }
+
+        /// <summary>
+        /// Host-neutral passive replenishment of steel, fuel and munitions from owned
+        /// industrial and supply sites. This is the anti-stall path: a polity that owns
+        /// production infrastructure always regains consumables even when a recipe in the
+        /// material economy is temporarily starved. Money is deliberately untouched here
+        /// because it is authoritative in CivisLedger and mirrored by the bridge.
+        /// </summary>
+        public void ReplenishDaily(string polityId, int industrialSites, int supplySites)
+        {
+            PolityResourceStock stock = GetStock(polityId);
+            industrialSites = Math.Max(0, industrialSites);
+            supplySites = Math.Max(0, supplySites);
+
+            int steel = checked(industrialSites * DailySteelPerIndustrialSite
+                + supplySites * DailySteelPerSupplySite);
+            int fuel = checked(industrialSites * DailyFuelPerIndustrialSite
+                + supplySites * DailyFuelPerSupplySite);
+            int munitions = checked(industrialSites * DailyMunitionsPerIndustrialSite
+                + supplySites * DailyMunitionsPerSupplySite);
+
+            stock.SteelParts = Math.Min(ReplenishmentCapPerResource, checked(stock.SteelParts + steel));
+            stock.Fuel = Math.Min(ReplenishmentCapPerResource, checked(stock.Fuel + fuel));
+            stock.Munitions = Math.Min(ReplenishmentCapPerResource, checked(stock.Munitions + munitions));
         }
 
         public int GetActiveUnitCount(string polityId, ArsenalDomain domain)

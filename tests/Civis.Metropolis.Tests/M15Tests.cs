@@ -20,6 +20,7 @@ namespace Civis.Metropolis.Tests
             run("M15_PolityDevelopmentEngine_CompactsLeakedSitesBelowSaveCapacity", () => TestWorldSiteCapCompaction(repoRoot));
             run("M15_PolityDevelopmentEngine_CompactionPrunesBuiltSiteIds", () => TestWorldSiteCapCompactionPrunesBuiltSiteIds(repoRoot));
             run("M15_PolityDevelopmentEngine_SharedWorldSiteCapHelper", TestSharedWorldSiteCapHelper);
+            run("V073_ContinuousPostStage4GrowthAndScaledSiteCap", () => TestContinuousGrowth(repoRoot));
             run("M15_MapModesAndDescribeTileAt_AllModesAndHoverStrings", () => TestMapModesAndDescribeTileAt(repoRoot));
             run("M15_SaveCodec_RoundTripSettlementStates_PreventsDuplicateCamps_AndM1Compat", () => TestSaveCodecM15RoundTripAndCompat(repoRoot));
             run("M15_DefectInjection_TerritoryGateAndSettlementCaps", () => TestDefectInjectionM15(repoRoot));
@@ -330,6 +331,59 @@ namespace Civis.Metropolis.Tests
                 Assert(dev.TotalSpendPostedMinor == 0L, "AiAutonomyEnabled=false must spend zero treasury");
             }
 
+            ctrl.World.AssertAllInvariants();
+        }
+
+        private static void TestContinuousGrowth(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 4073UL, cityId: "v073-growth");
+            ctrl.DrainPendingBuildOrders();
+
+            PolityState neighbor = ctrl.World.Polities[2u];
+            PolitySettlementState state = ctrl.SettlementStates[2u];
+            state.DevelopmentStage = 4;
+            state.BuiltHqBlocks = 2;
+            state.LastExpansionDay = 0;
+            ctrl.World.Ledger.Post("polity:2", "cash", "revenue", 50000000L, "v073_growth_grant", ctrl.World.CurrentTick);
+            neighbor.TreasuryMinor = ctrl.World.Ledger.Balance("polity:2", "cash");
+
+            int growthOrders = 0;
+            for (int day = 1; day <= 120; day++)
+            {
+                ctrl.AdvanceDay(null, out PolityDevelopmentTickSummary summary);
+                for (int i = 0; i < summary.BuildOrders.Count; i++)
+                {
+                    SettlementBuildOrder order = summary.BuildOrders[i];
+                    if (!string.Equals(order.ActivityLabel, "continuous_district_growth", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    growthOrders++;
+                    Assert(order.BuildingPlacements.Count > 0,
+                        "Continuous growth order must place perimeter and infill buildings.");
+                    Assert(order.RoadSegments.Count > 0,
+                        "Continuous growth order must stay road-connected.");
+                }
+            }
+
+            Assert(growthOrders > 0,
+                "Mature Stage-4 polity must keep emitting connected district growth orders. "
+                + "stage=" + state.DevelopmentStage
+                + " spurs=" + state.BuiltRoadSpurs
+                + " edges=" + state.RoadGraph.EdgeCount
+                + " last=" + state.LastExpansionDay
+                + " treasury=" + neighbor.TreasuryMinor);
+
+            int siteCap = PolityDevelopmentEngine.ResolveSiteCap(neighbor);
+            Assert(siteCap >= PolityDevelopmentEngine.MaxSitesPerPolity,
+                "Scaled site cap must never shrink below the baseline.");
+            Assert(siteCap <= PolityDevelopmentEngine.MaxWorldSites,
+                "Scaled site cap must never exceed the save-format world site ceiling.");
+            Assert(ctrl.World.Sites.Count <= PolityDevelopmentEngine.MaxWorldSites,
+                "World site cap must remain intact after 120 growth days.");
             ctrl.World.AssertAllInvariants();
         }
 

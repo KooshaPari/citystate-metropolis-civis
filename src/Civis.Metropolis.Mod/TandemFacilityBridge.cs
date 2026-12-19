@@ -167,6 +167,14 @@ namespace Civis.Metropolis.Mod
             float wy = SafeGroundHeight(wx, wz);
             Vector3 worldPos = new Vector3(wx, wy, wz);
 
+            // Military facility placement must never happen before the water mask is
+            // loaded or on a flooded footprint, including loaded-save HQ relocations.
+            if (DetachedVpigLotSpawner.WaterDataPending()
+                || !DetachedVpigLotSpawner.IsDryGround(worldPos))
+            {
+                return false;
+            }
+
             LotUnit lu = SpawnDetachedFacilityLot(facility, def, worldPos);
             if (lu != null)
             {

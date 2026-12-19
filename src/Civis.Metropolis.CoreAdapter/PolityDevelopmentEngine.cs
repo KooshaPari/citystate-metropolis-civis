@@ -547,7 +547,7 @@ namespace Civis.Metropolis.CoreAdapter
                 // Connect secondary frontier sites directly onto the existing connected PolityRoadGraph!
                 RoadGridNode targetNode = state.RoadGraph.TileCenterNode(site.Tile);
                 newEdges = new List<RoadGridEdge>();
-                int edgeBudget = Math.Max(0, MaxRoadSegmentsPerPolity - state.RoadGraph.EdgeCount);
+                int edgeBudget = Math.Max(0, ResolveRoadSegmentCap(polity) - state.RoadGraph.EdgeCount);
                 if (edgeBudget > 0)
                 {
                     List<RoadGridEdge> arterial = state.RoadGraph.AdvanceArterialToward(
@@ -557,7 +557,7 @@ namespace Civis.Metropolis.CoreAdapter
                         out bool reached);
                     newEdges.AddRange(arterial);
 
-                    int rem = Math.Max(0, MaxRoadSegmentsPerPolity - state.RoadGraph.EdgeCount);
+                    int rem = Math.Max(0, ResolveRoadSegmentCap(polity) - state.RoadGraph.EdgeCount);
                     if (reached && rem > 0)
                     {
                         List<RoadGridEdge> cross = state.RoadGraph.PlanConnectedDistrictCross(
@@ -722,12 +722,15 @@ namespace Civis.Metropolis.CoreAdapter
 
                 bool allowBorderContact = ShouldAllowBorderContact(world, polity, effectiveSettings);
                 int targetHqBlocks = ResolveTargetHqBlocksBeforeClaim(state.Personality);
+                int siteCap = ResolveSiteCap(polity);
+                int roadSpurCap = ResolveRoadSpurCap(polity);
+                int roadSegmentCap = ResolveRoadSegmentCap(polity);
                 bool didAction = false;
 
                 // 4. Priority A: Continue an in-flight connected arterial road into a newly claimed frontier tile!
                 if (state.HasArterialTarget
-                    && state.BuiltRoadSpurs < MaxRoadSpursPerPolity
-                    && state.RoadGraph.EdgeCount < MaxRoadSegmentsPerPolity
+                    && state.BuiltRoadSpurs < roadSpurCap
+                    && state.RoadGraph.EdgeCount < roadSegmentCap
                     && CanAffordWithReserve(world, polity, RoadSpurCostMinor))
                 {
                     SettlementBuildOrder arterialOrder = BuildConnectedArterialStepOrder(
@@ -780,7 +783,7 @@ namespace Civis.Metropolis.CoreAdapter
                 if (!didAction
                     && state.DevelopmentStage == 3
                     && !state.HasArterialTarget
-                    && siteCount < MaxSitesPerPolity
+                    && siteCount < siteCap
                     && CanCreateNonHqWorldSite(world, outpostType)
                     && CanAffordWithReserve(world, polity, OutpostCostMinor)
                     && TryPickFrontierSiteTile(world, polity, state, allowBorderContact, isLandTile, out TileCoord frontierTile))
@@ -806,7 +809,6 @@ namespace Civis.Metropolis.CoreAdapter
                 // 6. Priority C: Expand HQ connected town street grid + street-front architectural buildings.
                 // Town blocks are driven by the HQ target and live capacity, never by BuiltRoadSpurs parity:
                 // an odd spur count used to leave a permanent "want" that could never be satisfied.
-                int roadSpurCap = ResolveRoadSpurCap(polity);
                 bool wantTownBlock = state.BuiltHqBlocks < targetHqBlocks;
                 if (!didAction
                     && wantTownBlock
@@ -855,8 +857,8 @@ namespace Civis.Metropolis.CoreAdapter
                     summary.TilesClaimed++;
 
                     // Immediately start pushing a connected arterial road from the polity's road graph toward chosen!
-                    if (state.BuiltRoadSpurs < MaxRoadSpursPerPolity
-                        && state.RoadGraph.EdgeCount < MaxRoadSegmentsPerPolity
+                    if (state.BuiltRoadSpurs < roadSpurCap
+                        && state.RoadGraph.EdgeCount < roadSegmentCap
                         && CanAfford(world, polity, RoadSpurCostMinor))
                     {
                         SettlementBuildOrder pushOrder = BuildConnectedArterialStepOrder(
@@ -902,6 +904,26 @@ namespace Civis.Metropolis.CoreAdapter
                 else if (state.DevelopmentStage >= 4 && (didAction || daysSinceLast >= 5))
                 {
                     summary.TreatiesSigned += EvaluateInterAiDiplomacy(world, polity, state, effectiveSettings);
+                }
+
+                // 9. Continuous growth after Stage 4: mature polities keep adding
+                //    connected district rings, industrial/logistics yards and border
+                //    fortifications instead of freezing at a fixed cap.
+                if (state.DevelopmentStage >= 4
+                    && !didAction
+                    && CanAffordWithReserve(world, polity, RoadSpurCostMinor + PropClusterCostMinor))
+                {
+                    SettlementBuildOrder growth = EmitContinuousGrowthOrder(
+                        world, grid, polity, state, isLandTile);
+                    if (growth != null && growth.RoadSegments.Count > 0)
+                    {
+                        long growthCost = RoadSpurCostMinor + PropClusterCostMinor;
+                        PostSpend(world, polity, growthCost, "ai_continuous_growth_ring");
+                        summary.TotalSpendPostedMinor = checked(summary.TotalSpendPostedMinor + growthCost);
+                        summary.BuildOrders.Add(growth);
+                        state.BuiltHqBlocks++;
+                        summary.TreatiesSigned += EvaluateInterAiDiplomacy(world, polity, state, effectiveSettings);
+                    }
                 }
             }
 
@@ -953,20 +975,104 @@ namespace Civis.Metropolis.CoreAdapter
             return MaxRoadSegmentsPerPolity + wealthSteps * 8 + populationSteps * 8;
         }
 
+        /// <summary>
+        /// Non-HQ site capacity scales with territory and treasury. Always clamped below
+        /// the global save-format world site ceiling so a thriving AI cannot leak sites
+        /// into an unloadable save.
+        /// </summary>
+        public static int ResolveSiteCap(PolityState polity)
+        {
+            int wealthSteps = polity == null ? 0 : (int)Math.Min(3L, Math.Max(0L, polity.TreasuryMinor / 150000L));
+            int populationSteps = polity == null ? 0 : Math.Min(3, Math.Max(0, polity.OwnedTiles.Count / 8));
+            return Math.Min(MaxSitesPerPolity + wealthSteps + populationSteps, MaxWorldSites);
+        }
+
+        /// <summary>
+        /// Continuous post-Stage-4 growth: emits a connected multi-ring district order
+        /// (inner civic/commercial core, industrial/logistics, residential, outer
+        /// fortification ring) so a mature polity never freezes. Returns null when the
+        /// polity is at its infrastructure caps. Deterministic from polity id and state.
+        /// </summary>
+        public static SettlementBuildOrder EmitContinuousGrowthOrder(
+            CivisWorldState world,
+            TileGrid grid,
+            PolityState polity,
+            PolitySettlementState state,
+            Func<TileCoord, bool> isLandTile = null)
+        {
+            if (world == null || grid == null || polity == null || state == null)
+            {
+                return null;
+            }
+
+            SettlementBuildOrder order = BuildConnectedTownExpansionOrder(
+                grid, polity, state, isLandTile ?? (t => true), useGrowthBudget: true);
+            if (order == null || order.RoadSegments.Count == 0)
+            {
+                return null;
+            }
+
+            int ring = state.BuiltHqBlocks;
+            int salt = (int)(polity.PolityId + (uint)ring * 7u);
+            BuildingStyleKind outerStyle = state.Personality == PolityPersonality.Fortifier
+                || state.Personality == PolityPersonality.Raider
+                ? BuildingStyleKind.Fortification
+                : BuildingStyleKind.Industrial;
+
+            float cx = state.RoadGraph.OriginX;
+            float cz = state.RoadGraph.OriginZ;
+            float outerRadius = 48f + (ring % 4) * 22f;
+
+            // Outer perimeter wall / guard tower / checkpoint ring.
+            AddBuildingIfUnderCap(order, state, new PlannedBuildingPlacement(
+                cx + outerRadius, cz, 90f, 2, 1, 2, outerStyle));
+            AddBuildingIfUnderCap(order, state, new PlannedBuildingPlacement(
+                cx - outerRadius, cz, 270f, 2, 1, 2, outerStyle));
+            AddBuildingIfUnderCap(order, state, new PlannedBuildingPlacement(
+                cx, cz + outerRadius, 180f, 2, 1, 2, BuildingStyleKind.Fortification));
+            AddBuildingIfUnderCap(order, state, new PlannedBuildingPlacement(
+                cx, cz - outerRadius, 0f, 2, 1, 2, BuildingStyleKind.Fortification));
+
+            // Industrial/logistics yard and residential infill tied to the new ring.
+            AddBuildingIfUnderCap(order, state, new PlannedBuildingPlacement(
+                cx + 22f + (ring % 3) * 6f, cz + 22f, 90f, 3, 2, 2, BuildingStyleKind.Industrial));
+            AddBuildingIfUnderCap(order, state, new PlannedBuildingPlacement(
+                cx - 22f, cz - 22f - (ring % 3) * 6f, 270f, 2, 2, 3, BuildingStyleKind.Residential));
+
+            if (order.BuildingPlacements.Count == 0)
+            {
+                return null;
+            }
+
+            order.OrderId = "p" + polity.PolityId.ToString(CultureInfo.InvariantCulture)
+                + ":growth_ring:" + ring.ToString(CultureInfo.InvariantCulture);
+            order.ActivityLabel = "continuous_district_growth";
+            state.BuiltRoadSpurs++;
+            state.BuiltHqBlocks++;
+            state.LastExpansionDay = (int)world.CurrentTick;
+            return order;
+        }
+
         private static SettlementBuildOrder BuildConnectedTownExpansionOrder(
             TileGrid grid,
             PolityState polity,
             PolitySettlementState state,
-            Func<TileCoord, bool> isLandTile)
+            Func<TileCoord, bool> isLandTile,
+            bool useGrowthBudget = false)
         {
             int roadWidth = polity.Type == PolityType.Raider ? 6 : 12;
-            int maxEdges = Math.Min(3, Math.Max(0, MaxRoadSegmentsPerPolity - state.RoadGraph.EdgeCount));
+            int maxEdges = useGrowthBudget
+                ? 3
+                : Math.Min(3, Math.Max(0, ResolveRoadSegmentCap(polity) - state.RoadGraph.EdgeCount));
             if (maxEdges <= 0)
             {
                 return null;
             }
 
             int maxRadius = state.Personality == PolityPersonality.Mercantile ? 4 : 3;
+            // Mature, wealthy polities extend the grid outward instead of freezing when
+            // the original 3-4 block starter radius is fully connected.
+            maxRadius = Math.Min(10, maxRadius + Math.Min(7, (int)Math.Max(0L, polity.TreasuryMinor / 5000000L)));
             int dirOffset = (int)(polity.PolityId + (uint)state.BuiltRoadSpurs) % 4;
             Func<PlannedPoint, bool> pointCheck = BuildPointValidator(grid, isLandTile);
 
@@ -1030,7 +1136,7 @@ namespace Civis.Metropolis.CoreAdapter
         {
             reachedTarget = false;
             int roadWidth = polity.Type == PolityType.Raider ? 6 : 12;
-            int budget = Math.Max(0, MaxRoadSegmentsPerPolity - state.RoadGraph.EdgeCount);
+            int budget = Math.Max(0, ResolveRoadSegmentCap(polity) - state.RoadGraph.EdgeCount);
             if (budget <= 0)
             {
                 return null;
@@ -1049,7 +1155,7 @@ namespace Civis.Metropolis.CoreAdapter
 
             if (reachedTarget)
             {
-                int remaining = Math.Max(0, MaxRoadSegmentsPerPolity - state.RoadGraph.EdgeCount);
+                int remaining = Math.Max(0, ResolveRoadSegmentCap(polity) - state.RoadGraph.EdgeCount);
                 if (remaining > 0)
                 {
                     List<RoadGridEdge> districtCross = state.RoadGraph.PlanConnectedDistrictCross(
@@ -1235,7 +1341,9 @@ namespace Civis.Metropolis.CoreAdapter
         {
             if (state.BuiltBuildings.Count >= MaxBuildingsPerPolity)
             {
-                return;
+                // Continuous growth recycles the oldest district ring so a mature polity
+                // never freezes once the save-format building cap is reached.
+                state.BuiltBuildings.RemoveAt(0);
             }
 
             // Avoid overlapping any already-placed building within 13m

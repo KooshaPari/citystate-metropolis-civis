@@ -110,6 +110,14 @@ namespace Civis.Metropolis.Mod
             _quickSpamIds["spg_howitzer_155mm"] = "spg_howitzer_155mm";
             _quickSpamIds["precision_mlrs_himars"] = "precision_mlrs_himars";
             _quickSpamIds["main_battle_tank"] = "main_battle_tank";
+            // Expanded combined-arms buttons (infantry/SAM/FPV/helo/jet/naval) must resolve
+            // through EnqueueQuickSpam; unknown ids are rejected with a warning.
+            _quickSpamIds["sam_site"] = "sam_site";
+            _quickSpamIds["attack_helicopter"] = "attack_helicopter";
+            _quickSpamIds["jet"] = "jet";
+            _quickSpamIds["patrol_boat"] = "patrol_boat";
+            _quickSpamIds["ifv"] = "ifv";
+            _quickSpamIds["recon_uav"] = "recon_uav";
         }
 
         public void InitializeForCity(
@@ -482,6 +490,7 @@ namespace Civis.Metropolis.Mod
                 string key = GetProductionKey(polityId);
                 try
                 {
+                    ReplenishProductionStock(key, polityId);
                     IReadOnlyList<ProducedBatchEvent> produced = _production.AdvanceDay(key, _controller.DayCount);
                     SpawnProducedBatches(produced);
                 }
@@ -490,6 +499,54 @@ namespace Civis.Metropolis.Mod
                     _mod.LogWarning(LogPrefix + "AI production advance failed for " + key + ": " + ex.Message);
                 }
             }
+        }
+
+        /// <summary>
+        /// Credits passive daily steel, fuel and munitions from owned industrial and
+        /// supply facilities. This keeps AI and player arsenals funded between ledger
+        /// income events and removes the permanent "insufficient munitions" stall.
+        /// Only polities with actual production infrastructure receive resupply.
+        /// </summary>
+        private void ReplenishProductionStock(string key, uint polityId)
+        {
+            MaterialEconomyEngine engine = _econBridge != null ? _econBridge.Engine : null;
+            if (engine == null)
+            {
+                return;
+            }
+
+            int industrialSites = 0;
+            int supplySites = 0;
+            foreach (FacilityInstance facility in engine.Facilities.Values)
+            {
+                if (facility.PolityId != polityId || !facility.IsOperational)
+                {
+                    continue;
+                }
+
+                string structureId = facility.StructureId ?? string.Empty;
+                if (structureId.IndexOf("Industrial", StringComparison.OrdinalIgnoreCase) >= 0
+                    || structureId.IndexOf("Arsenal", StringComparison.OrdinalIgnoreCase) >= 0
+                    || structureId.IndexOf("Factory", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    industrialSites++;
+                }
+                else if (structureId.IndexOf("Depot", StringComparison.OrdinalIgnoreCase) >= 0
+                    || structureId.IndexOf("Port", StringComparison.OrdinalIgnoreCase) >= 0
+                    || structureId.IndexOf("Pier", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    supplySites++;
+                }
+            }
+
+            // Starter stockpile: even a polity with no facility yet gets a small
+            // foundation resupply so units can be produced on the first training day.
+            if (industrialSites == 0 && supplySites == 0)
+            {
+                supplySites = 1;
+            }
+
+            _production.ReplenishDaily(key, industrialSites, supplySites);
         }
 
         /// <summary>

@@ -26,7 +26,7 @@ namespace Civis.Metropolis.Mod
     /// </summary>
     public sealed class CivisMetropolisMod : SGCodeMod
     {
-        public const string ModVersion = "0.7.1";
+        public const string ModVersion = "0.7.3";
         private const string LogPrefix = "[CivisMetropolis] ";
 
         public static CivisMetropolisMod Instance { get; private set; }
@@ -186,12 +186,18 @@ namespace Civis.Metropolis.Mod
 
                 Sprite toolIcon = LoadToolbarSprite();
                 NativeBottomToolbar = new NativeCivisBottomToolbar(this);
-                if (!NativeBottomToolbar.TryInstall(toolIcon))
+                bool nativeInstalled = NativeBottomToolbar.TryInstall(toolIcon);
+
+                // Always register through the official SDK API so ModDock / Modern UI owns a
+                // first-class Civis tool button. The native bottom-bar clone is an additional
+                // in-dock convenience, never a reason to skip SDK registration.
+                SGModAPI.AddToolButton(
+                    toolIcon,
+                    "Civis: Territory & Diplomacy (" + FormatKeyLabel(PanelKey, "F10") + ")",
+                    ToggleCivisTool);
+                if (!nativeInstalled)
                 {
-                    SGModAPI.AddToolButton(
-                        toolIcon,
-                        "Civis: Territory & Diplomacy (" + FormatKeyLabel(PanelKey, "F10") + ")",
-                        ToggleCivisTool);
+                    Log("[CivisMetropolis] Native bottom toolbar unavailable; Civis tool exposed via AddToolButton + HUD chip (F10).");
                 }
             }
             catch (Exception ex)
@@ -580,10 +586,16 @@ namespace Civis.Metropolis.Mod
             if (SGModAPI.ActiveTool == GodTool)
             {
                 SGModAPI.CloseTool();
+                NativeBottomToolbar?.SetCivisSubBarActive(false);
             }
             else
             {
                 SGModAPI.OpenTool(GodTool);
+                NativeBottomToolbar?.SetCivisSubBarActive(true);
+                if (ToolManager._ != null)
+                {
+                    ToolManager._.OpenBottomRight(true);
+                }
             }
         }
 
