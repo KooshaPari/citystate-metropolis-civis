@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
 using UnityEngine;
+using Wsii.Civis.Core;
 
 namespace Civis.Metropolis.Mod.HarmonyShims
 {
@@ -185,6 +186,7 @@ namespace Civis.Metropolis.Mod.HarmonyShims
                 MethodInfo target = AccessTools.Method(targetType, methodName, paramTypes);
                 if (target == null)
                 {
+                    _mod?.LogWarning("[CivisMetropolis] NativeToolbarAndParcelShim: patch target not found: " + targetType.FullName + "." + methodName + "(" + DescribeParams(paramTypes) + ")");
                     return false;
                 }
 
@@ -198,10 +200,27 @@ namespace Civis.Metropolis.Mod.HarmonyShims
                 _harmony.Patch(target, prefix: pre, postfix: post);
                 return true;
             }
-            catch
+            catch (Exception ex)
             {
+                _mod?.LogWarning("[CivisMetropolis] NativeToolbarAndParcelShim: patch failed: " + targetType.FullName + "." + methodName + "(" + DescribeParams(paramTypes) + "): " + ex.Message);
                 return false;
             }
+        }
+
+        private static string DescribeParams(Type[] paramTypes)
+        {
+            if (paramTypes == null || paramTypes.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            string[] names = new string[paramTypes.Length];
+            for (int i = 0; i < paramTypes.Length; i++)
+            {
+                names[i] = paramTypes[i] != null ? paramTypes[i].Name : "null";
+            }
+
+            return string.Join(", ", names);
         }
 
         /// <summary>Fails soft when the native overload signature differs between game versions.</summary>
@@ -209,11 +228,18 @@ namespace Civis.Metropolis.Mod.HarmonyShims
         {
             try
             {
+                MethodInfo[] methods = targetType.GetMethods(
+                    BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
                 MethodInfo target = null;
-                foreach (MethodInfo candidate in targetType.GetMethods(
-                    BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
+                for (int i = 0; i < methods.Length; i++)
                 {
-                    if (string.Equals(candidate.Name, methodName, StringComparison.Ordinal))
+                    MethodInfo candidate = methods[i];
+                    if (!string.Equals(candidate.Name, methodName, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    if (IsSupportedParcelPatchSignature(targetType, candidate))
                     {
                         target = candidate;
                         break;
@@ -222,6 +248,7 @@ namespace Civis.Metropolis.Mod.HarmonyShims
 
                 if (target == null)
                 {
+                    _mod?.LogWarning("[CivisMetropolis] NativeToolbarAndParcelShim: patch target not found by name/signature: " + targetType.FullName + "." + methodName);
                     return false;
                 }
 
@@ -233,12 +260,65 @@ namespace Civis.Metropolis.Mod.HarmonyShims
                     : null;
 
                 _harmony.Patch(target, prefix: pre, postfix: post);
+                _mod?.Log("[CivisMetropolis] NativeToolbarAndParcelShim: patched " + targetType.FullName + "." + target.Name + "(" + DescribeMethodParams(target) + ")");
                 return true;
             }
-            catch
+            catch (Exception ex)
+            {
+                _mod?.LogWarning("[CivisMetropolis] NativeToolbarAndParcelShim: patch by name failed: " + targetType.FullName + "." + methodName + ": " + ex.Message);
+                return false;
+            }
+        }
+
+        private static bool IsSupportedParcelPatchSignature(Type targetType, MethodInfo candidate)
+        {
+            if (candidate == null)
             {
                 return false;
             }
+
+            ParameterInfo[] ps = candidate.GetParameters();
+            if (targetType == typeof(LotData) && string.Equals(candidate.Name, "GetServiceCost", StringComparison.Ordinal))
+            {
+                // Vanilla: float GetServiceCost(int level). Keep tolerant for minor signature drift.
+                return candidate.ReturnType == typeof(float) && ps.Length <= 2;
+            }
+
+            if (targetType == typeof(LotTool) && string.Equals(candidate.Name, "BuildLot", StringComparison.Ordinal))
+            {
+                // Vanilla observed: void BuildLot(SplineComputer, Boolean). Prefix does not consume args.
+                return candidate.ReturnType == typeof(void) && ps.Length <= 4;
+            }
+
+            if (targetType == typeof(LotTool) && string.Equals(candidate.Name, "BuildDefinitive", StringComparison.Ordinal))
+            {
+                // Vanilla observed: void BuildDefinitive().
+                return candidate.ReturnType == typeof(void) && ps.Length <= 2;
+            }
+
+            return false;
+        }
+
+        private static string DescribeMethodParams(MethodInfo method)
+        {
+            if (method == null)
+            {
+                return string.Empty;
+            }
+
+            ParameterInfo[] ps = method.GetParameters();
+            if (ps.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            string[] names = new string[ps.Length];
+            for (int i = 0; i < ps.Length; i++)
+            {
+                names[i] = ps[i].ParameterType != null ? ps[i].ParameterType.Name : "null";
+            }
+
+            return string.Join(", ", names);
         }
 
         private static bool SwitchTool_Prefix(ToolManager __instance, string buttonClicked)
@@ -292,6 +372,7 @@ namespace Civis.Metropolis.Mod.HarmonyShims
         {
             try
             {
+                ClearActiveMilitaryParcelSlot();
                 _mod?.NativeBottomToolbar?.OnNativeToolsClosed();
             }
             catch
@@ -469,6 +550,11 @@ namespace Civis.Metropolis.Mod.HarmonyShims
             }
         }
 
+        public static void ArmMilitaryParcel(ServiceType slot)
+        {
+            SetActiveMilitaryParcelSlot(slot);
+        }
+
         /// <summary>
         /// Arms a reserved service slot for native placement and immediately stamps any live
         /// LotTool preview. Call from the Civis parcel selector before entering native zoning.
@@ -485,12 +571,11 @@ namespace Civis.Metropolis.Mod.HarmonyShims
         }
 
         /// <summary>
-        /// Reflection facade for battalion move / attack-move orders. Avoids hardcoding native
-        /// command enum members; returns the number of orders successfully submitted.
+        /// Issues move/attack-move orders directly to the host-neutral CombinedArmsBattlefield.
+        /// P0-4 fix: constructs real BattalionOrderRequest objects and invokes TickCombinedArms.
         /// </summary>
         public static int IssueBattalionOrders(IList<uint> unitIds, float destinationX, float destinationZ, bool attackMove)
         {
-            int issued = 0;
             if (unitIds == null || unitIds.Count == 0)
             {
                 return 0;
@@ -498,94 +583,57 @@ namespace Civis.Metropolis.Mod.HarmonyShims
 
             try
             {
-                object battlefield = GetProperty(_mod?.WarfareBridge, "Battlefield");
-                if (battlefield == null)
+                TandemWarfareBridge warfare = _mod?.WarfareBridge;
+                Civis.Metropolis.CoreAdapter.Warfare.CombinedArmsBattlefield battlefield = warfare != null ? warfare.Battlefield : null;
+                if (battlefield == null || warfare == null)
                 {
                     return 0;
                 }
 
-                MethodInfo submit = null;
-                foreach (MethodInfo method in battlefield.GetType().GetMethods(
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+                int tx = Mathf.RoundToInt(destinationX * CombatConstants.TileSizeCm);
+                int ty = Mathf.RoundToInt(destinationZ * CombatConstants.TileSizeCm);
+                var orders = new List<Civis.Metropolis.CoreAdapter.Warfare.BattalionOrderRequest>(unitIds.Count);
+                for (int i = 0; i < unitIds.Count; i++)
                 {
-                    foreach (ParameterInfo parameter in method.GetParameters())
+                    uint unitId = unitIds[i];
+                    if (unitId == 0u)
                     {
-                        if (string.Equals(parameter.ParameterType.Name, "BattalionOrderRequest", StringComparison.Ordinal))
-                        {
-                            submit = method;
-                            break;
-                        }
+                        continue;
                     }
 
-                    if (submit != null)
+                    orders.Add(new Civis.Metropolis.CoreAdapter.Warfare.BattalionOrderRequest
                     {
-                        break;
-                    }
+                        UnitId = unitId,
+                        Domain = Domain.Land,
+                        IssuerTier = Civis.Metropolis.CoreAdapter.Warfare.InputAuthorityTier.PlayerDirect,
+                        TargetConfirmedHostile = attackMove,
+                        LandCommand = new CombatCommand
+                        {
+                            UnitId = unitId,
+                            MoveDestination = new CombatPoint(tx, ty),
+                            HasMoveDestination = true,
+                            Fire = false,
+                            Bombard = false,
+                            TargetUnitId = 0u,
+                            TargetSiteId = 0u
+                        }
+                    });
                 }
 
-                if (submit == null)
+                if (orders.Count == 0)
                 {
                     return 0;
                 }
 
-                Type requestType = null;
-                foreach (ParameterInfo parameter in submit.GetParameters())
-                {
-                    if (string.Equals(parameter.ParameterType.Name, "BattalionOrderRequest", StringComparison.Ordinal))
-                    {
-                        requestType = parameter.ParameterType;
-                        break;
-                    }
-                }
-
-                if (requestType == null)
-                {
-                    return 0;
-                }
-
-                object authority = ParseEnumMember(requestType.Assembly, "InputAuthorityTier", "PlayerDirect")
-                    ?? ParseEnumMember(requestType.Assembly, "InputAuthorityTier", "Player");
-
-                foreach (uint unitId in unitIds)
-                {
-                    object request = Activator.CreateInstance(requestType);
-                    SetProperty(request, "UnitId", unitId);
-                    SetProperty(request, "TargetConfirmedHostile", attackMove);
-                    if (authority != null)
-                    {
-                        SetProperty(request, "IssuerTier", authority);
-                    }
-
-                    object landCommand = GetProperty(request, "LandCommand");
-                    if (landCommand != null)
-                    {
-                        int tx = Mathf.RoundToInt(destinationX);
-                        int ty = Mathf.RoundToInt(destinationZ);
-                        if (!SetProperty(landCommand, "TargetX", tx)
-                            && !SetProperty(landCommand, "DestinationX", tx))
-                        {
-                            SetProperty(landCommand, "X", tx);
-                        }
-
-                        if (!SetProperty(landCommand, "TargetY", ty)
-                            && !SetProperty(landCommand, "DestinationY", ty))
-                        {
-                            SetProperty(landCommand, "Y", ty);
-                        }
-
-                        SetProperty(landCommand, "AttackMove", attackMove);
-                    }
-
-                    submit.Invoke(battlefield, new[] { request });
-                    issued++;
-                }
+                long tick = _mod.Controller != null && _mod.Controller.World != null ? _mod.Controller.World.CurrentTick : 0L;
+                Civis.Metropolis.CoreAdapter.Warfare.CombinedArmsTickSummary summary = battlefield.TickCombinedArms(tick, orders, null, null);
+                return summary != null ? summary.OrdersExecuted : orders.Count;
             }
             catch (Exception ex)
             {
                 _mod?.LogWarning("[CivisMetropolis] IssueBattalionOrders: " + ex.Message);
+                return 0;
             }
-
-            return issued;
         }
 
         private static object GetProperty(object target, string name)

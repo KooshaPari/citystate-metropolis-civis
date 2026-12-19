@@ -219,12 +219,89 @@ namespace Civis.Metropolis.SoakHarness
                         MapBounds = ctrl.Bounds,
                         GodSandbox = ctrl.SandboxSettings.Clone(),
                         SettlementStates = ctrl.SnapshotSettlementStates(),
+                        UrbanState = new CivisUrbanPersistenceState
+                        {
+                            Plans = new List<PersistedUrbanPlan>
+                            {
+                                new PersistedUrbanPlan
+                                {
+                                    PolityId = 1u,
+                                    Personality = 1,
+                                    CurrentPhase = 3,
+                                    AnchorXMm = 1000,
+                                    AnchorZMm = 2000,
+                                    AxisYawMilliDeg = 90000,
+                                    Junctions = new List<PersistedUrbanJunction>
+                                    {
+                                        new PersistedUrbanJunction { JunctionId = 7, XMm = 1000, ZMm = 2000, ElevationMm = 5 }
+                                    },
+                                    Roads = new List<PersistedUrbanRoad>
+                                    {
+                                        new PersistedUrbanRoad { SegmentId = 11, JunctionA = 7, JunctionB = 7, Class = 1, WidthMm = 12000, MaxGradeBp = 100, Phase = 1 }
+                                    },
+                                    Parcels = new List<PersistedUrbanParcel>
+                                    {
+                                        new PersistedUrbanParcel { ParcelId = 13, PolityId = 1, ZoneKind = 2, FacilityRole = -1, CenterXMm = 1500, CenterZMm = 2500, WidthMm = 8000, DepthMm = 7000, YawMilliDeg = 0, Stories = 3, StyleSeed = 4, NeedsPerimeterFence = true, FrontingSegmentId = 11, Phase = 2 }
+                                    }
+                                }
+                            },
+                            PolityDamageBp = new Dictionary<uint, int> { { 1u, 2500 } },
+                            DamagedLots = new List<PersistedUrbanLotDamage>
+                            {
+                                new PersistedUrbanLotDamage
+                                {
+                                    LotId = 91,
+                                    OwnerPolityId = 1u,
+                                    TileX = 12,
+                                    TileY = 34,
+                                    BaseOutputCapacity = 100,
+                                    BaseHousingCapacity = 80,
+                                    BaseSteelPartsCost = 40,
+                                    BaseLaborUnits = 20,
+                                    StructuralHpBp = 7500
+                                }
+                            },
+                            Checkpoints = new List<PersistedBorderCheckpoint>
+                            {
+                                new PersistedBorderCheckpoint
+                                {
+                                    CheckpointId = "fw-cp-1",
+                                    OwnerPolityId = 1u,
+                                    RoadSlotId = 4,
+                                    TileX = 20,
+                                    TileY = 21,
+                                    GateMode = 1,
+                                    TollRateMinorPerVehicle = 750L,
+                                    IntegrityBp = 8200,
+                                    CumulativeTollRevenueMinor = 12000L,
+                                    CumulativeVehiclesPassed = 17L,
+                                    CumulativeVehiclesBlocked = 2L
+                                }
+                            }
+                        },
                         World = ctrl.World
                     };
 
                     byte[] payload = CivisMetropolisSaveCodec.Serialize(envelope);
                     CivisMetropolisSaveEnvelope loaded = CivisMetropolisSaveCodec.Deserialize(payload, CivisSaveLoadOptions.StrictTest());
                     Program.Assert(loaded != null && loaded.World != null, "SaveCodec roundtrip returned null at day " + day);
+                    Program.Assert(loaded.UrbanState != null && loaded.UrbanState.Plans.Count == 1,
+                        "UrbanState plan count did not survive SaveCodec roundtrip at day " + day);
+                    PersistedUrbanPlan roundTripPlan = loaded.UrbanState.Plans[0];
+                    Program.Assert(roundTripPlan.CurrentPhase == 3 && roundTripPlan.Roads.Count == 1 && roundTripPlan.Parcels.Count == 1,
+                        "UrbanState built phase/IDs did not survive SaveCodec roundtrip at day " + day);
+                    Program.Assert(loaded.UrbanState.PolityDamageBp.TryGetValue(1u, out int restoredDamageBp) && restoredDamageBp == 2500,
+                        "UrbanState damage did not survive SaveCodec roundtrip at day " + day);
+                    Program.Assert(loaded.UrbanState.DamagedLots.Count == 1
+                        && loaded.UrbanState.DamagedLots[0].LotId == 91
+                        && loaded.UrbanState.DamagedLots[0].StructuralHpBp == 7500,
+                        "UrbanState lot damage did not survive SaveCodec roundtrip at day " + day);
+                    Program.Assert(loaded.UrbanState.Checkpoints.Count == 1
+                        && loaded.UrbanState.Checkpoints[0].CheckpointId == "fw-cp-1"
+                        && loaded.UrbanState.Checkpoints[0].IntegrityBp == 8200
+                        && loaded.UrbanState.Checkpoints[0].CumulativeTollRevenueMinor == 12000L,
+                        "UrbanState checkpoint state did not survive SaveCodec roundtrip at day " + day);
+                    Program.AssertRootFieldCounts(payload, day);
 
                     List<string> loadedErrors = loaded.World.Ledger.CheckBalanced();
                     Program.Assert(loadedErrors.Count == 0,

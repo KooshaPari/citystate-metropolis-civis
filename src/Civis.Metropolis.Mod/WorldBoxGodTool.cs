@@ -26,7 +26,19 @@ namespace Civis.Metropolis.Mod
     /// </summary>
     public sealed class WorldBoxGodTool : MonoBehaviour
     {
-        public CivisMapToolMode Mode { get; set; } = CivisMapToolMode.ClaimTile;
+        private CivisMapToolMode _mode = CivisMapToolMode.ClaimTile;
+
+        public CivisMapToolMode Mode
+        {
+            get { return _mode; }
+            set
+            {
+                // The Forces-tab Rally button assigns CommandTroops on every click.
+                // Arm a one-shot click so the next map click records the rally tile.
+                _rallyClickPending = value == CivisMapToolMode.CommandTroops;
+                _mode = value;
+            }
+        }
         public uint SelectedPolityId { get; set; } = LivingWorldController.PlayerPolityId;
         public string SelectedFacilityId { get; set; } = "SupplyDepot";
 
@@ -34,6 +46,7 @@ namespace Civis.Metropolis.Mod
         public TileCoord? RallyPoint { get; set; }
 
         private readonly List<uint> _selectedUnitIds = new List<uint>();
+        private bool _rallyClickPending;
         private bool _boxSelecting;
         private TileCoord _boxStartTile;
         private ServiceType _armedParcelSlot = ServiceType.None;
@@ -73,7 +86,7 @@ namespace Civis.Metropolis.Mod
                     return;
                 }
 
-                if (SGInput._ != null && SGInput._.GetSecondaryClick())
+                if (ReadSecondaryClick())
                 {
                     if (Mode != CivisMapToolMode.CommandTroops)
                     {
@@ -97,7 +110,7 @@ namespace Civis.Metropolis.Mod
                 {
                     UpdateTroopCommandInput(mod, tile, hitPoint);
                 }
-                else if (SGInput._ != null && SGInput._.GetActionDown(PlayerInputAction.PrimaryAction))
+                else if (ReadPrimaryActionDown())
                 {
                     ExecuteMapClick(mod, tile, hitPoint);
                 }
@@ -106,6 +119,75 @@ namespace Civis.Metropolis.Mod
             {
                 CivisMetropolisMod.Instance?.LogError("[CivisMetropolis] WorldBoxGodTool error: " + ex.Message);
             }
+        }
+
+        private static bool TryGetSgInput(out SGInput input)
+        {
+            input = null;
+            try
+            {
+                input = SGInput._;
+            }
+            catch
+            {
+                // Native input bridge unavailable: use UnityEngine.Input instead.
+            }
+            return input != null;
+        }
+
+        private static bool ReadPrimaryActionUp()
+        {
+            return Input.GetMouseButtonUp(0);
+        }
+
+        private static bool ReadKey(KeyCode key)
+        {
+            return Input.GetKey(key);
+        }
+
+        private static bool ReadKeyDown(KeyCode key)
+        {
+            return Input.GetKeyDown(key);
+        }
+
+        private static bool ReadSecondaryClick()
+        {
+            SGInput input;
+            if (TryGetSgInput(out input))
+            {
+                try
+                {
+                    if (input.GetSecondaryClick())
+                    {
+                        return true;
+                    }
+                }
+                catch
+                {
+                    // Fall through to UnityEngine.Input.
+                }
+            }
+            return Input.GetMouseButtonDown(1);
+        }
+
+        private static bool ReadPrimaryActionDown()
+        {
+            SGInput input;
+            if (TryGetSgInput(out input))
+            {
+                try
+                {
+                    if (input.GetActionDown(PlayerInputAction.PrimaryAction))
+                    {
+                        return true;
+                    }
+                }
+                catch
+                {
+                    // Fall through to UnityEngine.Input.
+                }
+            }
+            return Input.GetMouseButtonDown(0);
         }
 
         private void ExecuteMapClick(CivisMetropolisMod mod, TileCoord tile, Vector3 hitPoint)
@@ -194,6 +276,11 @@ namespace Civis.Metropolis.Mod
 
                 case CivisMapToolMode.CommandTroops:
                 {
+                    if (_rallyClickPending)
+                    {
+                        SetRallyPoint(tile);
+                        break;
+                    }
                     SelectUnitsAtTile(mod, tile);
                     break;
                 }
@@ -217,17 +304,27 @@ namespace Civis.Metropolis.Mod
 
         private static ServiceType ResolveMilitaryServiceSlot(string structureId)
         {
-            switch (structureId)
+            switch ((structureId ?? string.Empty).Trim())
             {
+                case "CommandHq":
                 case "command_hq": return ServiceType.None40;
+                case "SupplyDepot":
                 case "supply_depot": return ServiceType.None41;
+                case "Barracks":
                 case "barracks": return ServiceType.None42;
+                case "MotorPool":
                 case "motor_pool": return ServiceType.None43;
+                case "RadarStation":
                 case "radar_station": return ServiceType.None44;
+                case "SamBattery":
                 case "sam_battery": return ServiceType.None45;
+                case "ArtilleryFirebase":
                 case "artillery_firebase": return ServiceType.None46;
+                case "Airfield":
                 case "airfield": return ServiceType.None47;
+                case "NavalPier":
                 case "naval_pier": return ServiceType.None48;
+                case "FrontierFob":
                 case "frontier_fob": return ServiceType.None49;
                 default: return ServiceType.None;
             }
@@ -235,8 +332,14 @@ namespace Civis.Metropolis.Mod
 
         private void UpdateTroopCommandInput(CivisMetropolisMod mod, TileCoord tile, Vector3 hitPoint)
         {
-            if (Input.GetMouseButtonDown(0))
+            if (ReadPrimaryActionDown())
             {
+                if (_rallyClickPending)
+                {
+                    SetRallyPoint(tile);
+                    return;
+                }
+
                 _boxSelecting = true;
                 _boxStartTile = tile;
                 _selectedUnitIds.Clear();
@@ -244,7 +347,7 @@ namespace Civis.Metropolis.Mod
                 return;
             }
 
-            if (_boxSelecting && Input.GetMouseButtonUp(0))
+            if (_boxSelecting && ReadPrimaryActionUp())
             {
                 BoxSelectUnits(mod, _boxStartTile, tile);
                 _boxSelecting = false;
@@ -252,7 +355,7 @@ namespace Civis.Metropolis.Mod
                 return;
             }
 
-            if (Input.GetMouseButtonDown(1))
+            if (ReadSecondaryClick())
             {
                 if (_selectedUnitIds.Count == 0)
                 {
@@ -260,7 +363,7 @@ namespace Civis.Metropolis.Mod
                     return;
                 }
 
-                bool attackMove = Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftShift);
+                bool attackMove = ReadKey(KeyCode.A) || ReadKey(KeyCode.LeftShift);
                 int issued = HarmonyShims.NativeToolbarAndParcelShim.IssueBattalionOrders(
                     _selectedUnitIds, hitPoint.x, hitPoint.z, attackMove);
                 SGModAPI.Notify(
@@ -269,7 +372,7 @@ namespace Civis.Metropolis.Mod
                 return;
             }
 
-            if (Input.GetKeyUp(KeyCode.Escape))
+            if (ReadKeyDown(KeyCode.Escape))
             {
                 SGModAPI.CloseTool();
             }
@@ -282,24 +385,20 @@ namespace Civis.Metropolis.Mod
                 return;
             }
 
-            // Deterministic tile-based selection: stable ids derived from living polity units in range.
+            // Select real live UnitIds from World.Units, never PolityIds from World.Polities.
             int added = 0;
-            foreach (KeyValuePair<uint, PolityState> entry in mod.Controller.World.Polities)
+            foreach (UnitGroupState unit in mod.Controller.World.Units.Values)
             {
-                if (entry.Key != LivingWorldController.PlayerPolityId)
+                if (unit.HealthBp <= 0 || unit.PolityId != LivingWorldController.PlayerPolityId)
                 {
                     continue;
                 }
 
-                if (mod.Controller.World.Sites.TryGetValue(entry.Value.HqSiteId, out BaseSiteState hq)
-                    && Mathf.Abs(hq.Tile.X - tile.X) <= 1
-                    && Mathf.Abs(hq.Tile.Y - tile.Y) <= 1)
+                if (unit.Tile.X == tile.X && unit.Tile.Y == tile.Y
+                    && !_selectedUnitIds.Contains(unit.UnitId))
                 {
-                    if (!_selectedUnitIds.Contains(entry.Key))
-                    {
-                        _selectedUnitIds.Add(entry.Key);
-                        added++;
-                    }
+                    _selectedUnitIds.Add(unit.UnitId);
+                    added++;
                 }
             }
 
@@ -321,32 +420,58 @@ namespace Civis.Metropolis.Mod
             int minY = Mathf.Min(from.Y, to.Y);
             int maxY = Mathf.Max(from.Y, to.Y);
 
+            // Box selection uses real UnitIds from World.Units, never PolityIds.
             _selectedUnitIds.Clear();
-            foreach (KeyValuePair<uint, PolityState> entry in mod.Controller.World.Polities)
+            foreach (UnitGroupState unit in mod.Controller.World.Units.Values)
             {
-                if (entry.Key != LivingWorldController.PlayerPolityId)
+                if (unit.HealthBp <= 0 || unit.PolityId != LivingWorldController.PlayerPolityId)
                 {
                     continue;
                 }
 
-                if (!mod.Controller.World.Sites.TryGetValue(entry.Value.HqSiteId, out BaseSiteState hq))
+                TileCoord unitTile = unit.Tile;
+                if (unitTile.X >= minX && unitTile.X <= maxX
+                    && unitTile.Y >= minY && unitTile.Y <= maxY
+                    && !_selectedUnitIds.Contains(unit.UnitId))
                 {
-                    continue;
-                }
-
-                TileCoord hqTile = hq.Tile;
-                if (hqTile.X >= minX && hqTile.X <= maxX && hqTile.Y >= minY && hqTile.Y <= maxY)
-                {
-                    _selectedUnitIds.Add(entry.Key);
+                    _selectedUnitIds.Add(unit.UnitId);
                 }
             }
         }
 
-        /// <summary>Forces-tab Rally hook: records the tile used for freshly trained units.</summary>
+        /// <summary>Forces-tab Rally hook: records the rally tile and queues the quick-spam set.</summary>
         public void SetRallyPoint(TileCoord tile)
         {
             RallyPoint = tile;
-            SGModAPI.Notify("Rally point set to " + tile + ".", 3f);
+            _rallyClickPending = false;
+
+            CivisMetropolisMod mod = CivisMetropolisMod.Instance;
+            if (mod == null)
+            {
+                return;
+            }
+
+            try
+            {
+                // Issue a real move order to the current player-unit selection when one exists.
+                // Newly queued production uses EnqueueQuickSpam(); the rally tile is retained on
+                // this tool for the Forces-tab Rally control and follow-up orders.
+                int issued = 0;
+                if (_selectedUnitIds.Count > 0 && mod.Controller != null && mod.Controller.IsInitialized)
+                {
+                    Vec3 center = mod.Controller.Grid.TileToWorldCenter(tile);
+                    issued = OrderSelectedUnits(new Vector3(center.X, center.Y, center.Z), false);
+                }
+
+                int queued = mod.FullWarfareBridge == null ? 0 : mod.FullWarfareBridge.EnqueueQuickSpam();
+                SGModAPI.Notify(
+                    "Rally point set to " + tile + ". Ordered " + issued + " units; queued " + queued + " unit batches.",
+                    3f);
+            }
+            catch (Exception ex)
+            {
+                mod.LogWarning("[CivisMetropolis] SetRallyPoint warning: " + ex.Message);
+            }
         }
 
         /// <summary>Forces-tab Order hook: issues the current selection to the clicked tile.</summary>
@@ -416,7 +541,14 @@ namespace Civis.Metropolis.Mod
 
                 if (mod.PanelKey != null && mod.PanelKey.Down)
                 {
-                    mod.ToggleCivisTool();
+                    if (mod.NativeBottomToolbar != null && mod.NativeBottomToolbar.IsInstalled)
+                    {
+                        mod.NativeBottomToolbar.ToggleCivisNativeBar();
+                    }
+                    else
+                    {
+                        mod.ToggleCivisTool();
+                    }
                 }
 
                 if (mod.Controller == null || !mod.Controller.IsInitialized)
@@ -450,6 +582,9 @@ namespace Civis.Metropolis.Mod
                 mod.NativeBottomToolbar?.TickCensusCard();
                 mod.EconomyBridge?.PumpLotTelemetryBatch(256);
                 mod.WarfareBridge?.PumpWaterNavGridBake();
+
+                // 5. Opt-in smoke probe (CIVIS_SMOKE_TEST=1 only).
+                mod.TickSmokeProbe();
             }
             catch (Exception ex)
             {

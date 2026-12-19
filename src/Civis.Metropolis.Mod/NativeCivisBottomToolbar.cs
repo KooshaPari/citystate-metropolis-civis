@@ -75,16 +75,16 @@ namespace Civis.Metropolis.Mod
 
         public static readonly MilitaryParcelDef[] MilitaryParcels =
         {
-            new MilitaryParcelDef(ServiceType.None40, "command_hq", "HQ", "Command HQ"),
-            new MilitaryParcelDef(ServiceType.None41, "supply_depot", "Depot", "Supply Depot"),
-            new MilitaryParcelDef(ServiceType.None42, "barracks", "Barracks", "Barracks"),
-            new MilitaryParcelDef(ServiceType.None43, "motor_pool", "Motor", "Motor Pool"),
-            new MilitaryParcelDef(ServiceType.None44, "radar_station", "Radar", "Radar Station"),
-            new MilitaryParcelDef(ServiceType.None45, "sam_battery", "SAM", "SAM Battery"),
-            new MilitaryParcelDef(ServiceType.None46, "artillery_firebase", "Arty", "Artillery Firebase"),
-            new MilitaryParcelDef(ServiceType.None47, "airfield", "Airfield", "Airfield"),
-            new MilitaryParcelDef(ServiceType.None48, "naval_pier", "Pier", "Naval Pier"),
-            new MilitaryParcelDef(ServiceType.None49, "frontier_fob", "FOB", "Frontier FOB")
+            new MilitaryParcelDef(ServiceType.None40, "CommandHq", "HQ", "Command HQ"),
+            new MilitaryParcelDef(ServiceType.None41, "SupplyDepot", "Depot", "Supply Depot"),
+            new MilitaryParcelDef(ServiceType.None42, "Barracks", "Barracks", "Barracks"),
+            new MilitaryParcelDef(ServiceType.None43, "MotorPool", "Motor", "Motor Pool"),
+            new MilitaryParcelDef(ServiceType.None44, "RadarStation", "Radar", "Radar Station"),
+            new MilitaryParcelDef(ServiceType.None45, "SamBattery", "SAM", "SAM Battery"),
+            new MilitaryParcelDef(ServiceType.None46, "ArtilleryFirebase", "Arty", "Artillery Firebase"),
+            new MilitaryParcelDef(ServiceType.None47, "Airfield", "Airfield", "Airfield"),
+            new MilitaryParcelDef(ServiceType.None48, "NavalPier", "Pier", "Naval Pier"),
+            new MilitaryParcelDef(ServiceType.None49, "FrontierFob", "FOB", "Frontier FOB")
         };
 
         private const string SidecarFileName = "civis-parcels.json";
@@ -176,6 +176,7 @@ namespace Civis.Metropolis.Mod
         public void OnNativeToolsClosed()
         {
             _activeParcelSlot = ServiceType.None;
+            NativeToolbarAndParcelShim.ClearActiveMilitaryParcelSlot();
         }
 
         public void ToggleCivisNativeBar()
@@ -255,13 +256,23 @@ namespace Civis.Metropolis.Mod
 
         public void SaveSidecar(string saveFolder)
         {
-            if (string.IsNullOrWhiteSpace(saveFolder) || _metaByLotIndex.Count == 0)
+            if (string.IsNullOrWhiteSpace(saveFolder))
             {
                 return;
             }
 
             try
             {
+                string path = Path.Combine(saveFolder, SidecarFileName);
+                if (_metaByLotIndex.Count == 0)
+                {
+                    if (File.Exists(path))
+                    {
+                        File.Delete(path);
+                    }
+                    return;
+                }
+
                 var file = new CivisParcelSidecarFile();
                 foreach (KeyValuePair<int, CivisParcelMeta> kv in _metaByLotIndex)
                 {
@@ -290,7 +301,6 @@ namespace Civis.Metropolis.Mod
                     });
                 }
 
-                string path = Path.Combine(saveFolder, SidecarFileName);
                 File.WriteAllText(path, JsonUtility.ToJson(file, true));
             }
             catch (Exception ex)
@@ -429,6 +439,12 @@ namespace Civis.Metropolis.Mod
         private void InstallBottomBarButton(Sprite iconSprite)
         {
             RectTransform bottomR = ToolManager._.bottom_R != null ? ToolManager._.bottom_R.GetComponent<RectTransform>() : null;
+            if (bottomR == null)
+            {
+                _mod.LogWarning("[CivisMetropolis] NativeCivisBottomToolbar: bottom_R missing; cannot install Civis button.");
+                return;
+            }
+
             Button templateBtn = null;
             float maxX = float.MinValue;
             float refY = -12f;
@@ -579,12 +595,12 @@ namespace Civis.Metropolis.Mod
 
             // Forces page: production controls.
             _forcesPageGo = AddLayoutRow(_civisSubBarGo.transform, "CivisPage_Forces", 30f);
-            AddClonedButton(_forcesPageGo.transform, "CivisBtn_Unit", "IFV", 62f, () => QueueForcesUnit(CombinedArmsUnitRole.IFV));
+            AddClonedButton(_forcesPageGo.transform, "CivisBtn_IFV", "IFV", 54f, () => QueueForcesUnit(CombinedArmsUnitRole.IFV));
             AddClonedButton(_forcesPageGo.transform, "CivisBtn_Tank", "MBT", 62f, () => QueueForcesUnit(CombinedArmsUnitRole.MBT));
             AddClonedButton(_forcesPageGo.transform, "CivisBtn_Arty", "Arty", 62f, () => QueueForcesUnit(CombinedArmsUnitRole.Artillery));
-            AddClonedButton(_forcesPageGo.transform, "CivisBtn_Uav", "UAV", 62f, () => QueueForcesUnit(CombinedArmsUnitRole.ReconUav));
-            AddClonedButton(_forcesPageGo.transform, "CivisBtn_Spam", "UnitSpam", 86f, QueueForcesSpam);
-            AddClonedButton(_forcesPageGo.transform, "CivisBtn_Rally", "Rally", 62f,
+            AddClonedButton(_forcesPageGo.transform, "CivisBtn_UAV", "UAV", 54f, () => QueueForcesUnit(CombinedArmsUnitRole.ReconUav));
+            AddClonedButton(_forcesPageGo.transform, "CivisBtn_Spam", "UnitSpam", 80f, QueueForcesSpam);
+            AddClonedButton(_forcesPageGo.transform, "CivisBtn_Rally", "Rally", 54f,
                 () => { if (_mod.GodTool != null) { _mod.GodTool.Mode = CivisMapToolMode.CommandTroops; SGModAPI.OpenTool(_mod.GodTool); } });
             AddClonedButton(_forcesPageGo.transform, "CivisBtn_Order", "Order:Army", 78f,
                 () => SGModAPI.Notify("Command mode: LMB/box select, RMB move, A+RMB attack-move.", 3f));
@@ -596,6 +612,18 @@ namespace Civis.Metropolis.Mod
             AddClonedButton(_godPageGo.transform, "CivisBtn_Sandbox", "Sandbox", 76f, () => _mod.ToggleCivisTool());
             AddClonedButton(_godPageGo.transform, "CivisBtn_Inspect", "Inspect", 70f, () => SetGodToolMode(CivisMapToolMode.Inspect));
             AddClonedButton(_godPageGo.transform, "CivisBtn_Paint", "Paint", 64f, () => SetGodToolMode(CivisMapToolMode.PaintTile));
+            AddClonedButton(_godPageGo.transform, "CivisBtn_ClaimTile", "Claim Tile ($)", 112f, () => SetGodToolMode(CivisMapToolMode.ClaimTile));
+            AddClonedButton(_godPageGo.transform, "CivisBtn_MapPolitical", "Political", 76f, () => _mod.SetMapMode(CivisMapMode.Political));
+            AddClonedButton(_godPageGo.transform, "CivisBtn_MapDiplomacy", "Diplomacy", 86f, () => _mod.SetMapMode(CivisMapMode.DiplomaticStance));
+            AddClonedButton(_godPageGo.transform, "CivisBtn_MapClaims", "Claims", 66f, () => _mod.SetMapMode(CivisMapMode.BorderFrictionAndClaims));
+            AddClonedButton(_godPageGo.transform, "CivisBtn_MapOff", "Off", 48f, () => _mod.SetMapMode(CivisMapMode.Off));
+            AddClonedButton(_godPageGo.transform, "CivisBtn_PolityPicker", "Polity", 108f, CyclePolityPicker);
+            AddClonedButton(_godPageGo.transform, "CivisBtn_WhisperWar", "Whisper War", 98f, WhisperWar);
+            AddClonedButton(_godPageGo.transform, "CivisBtn_ForcePeace", "Force Peace", 98f, ForcePeace);
+            AddClonedButton(_godPageGo.transform, "CivisBtn_Rebellion", "Rebellion", 86f, TriggerRebellion);
+            AddClonedButton(_godPageGo.transform, "CivisBtn_Borders", "Borders", 70f, CycleBorders);
+            AddClonedButton(_godPageGo.transform, "CivisBtn_AiAutonomy", "AI: ON", 66f, ToggleAiAutonomy);
+            AddClonedButton(_godPageGo.transform, "CivisBtn_Wcon", "WCON: Free", 98f, CycleWcon);
 
             SelectTab(0);
             _civisSubBarGo.SetActive(false);
@@ -699,6 +727,193 @@ namespace Civis.Metropolis.Mod
             SGModAPI.Notify("Queued " + count + " unit batches from CivisLedger stock.", 3f);
         }
 
+        private readonly List<uint> _polityOptionIds = new List<uint>();
+
+        private void CyclePolityPicker()
+        {
+            LivingWorldController ctrl = _mod.Controller;
+            if (ctrl == null || !ctrl.IsInitialized || _mod.GodTool == null || ctrl.World.Polities.Count == 0)
+            {
+                return;
+            }
+
+            _polityOptionIds.Clear();
+            foreach (uint id in ctrl.World.Polities.Keys)
+            {
+                _polityOptionIds.Add(id);
+            }
+            _polityOptionIds.Add(LivingWorldController.NeutralOwnerId);
+
+            int current = _polityOptionIds.IndexOf(_mod.GodTool.SelectedPolityId);
+            _mod.GodTool.SelectedPolityId = _polityOptionIds[(current + 1) % _polityOptionIds.Count];
+            SGModAPI.Notify("Paint Polity: " + _mod.GodTool.SelectedPolityId, 2f);
+        }
+
+        private uint ResolveInterventionTarget(LivingWorldController ctrl)
+        {
+            if (_mod.GodTool != null
+                && _mod.GodTool.SelectedPolityId != LivingWorldController.PlayerPolityId
+                && _mod.GodTool.SelectedPolityId != LivingWorldController.NeutralOwnerId
+                && ctrl.World.Polities.ContainsKey(_mod.GodTool.SelectedPolityId))
+            {
+                return _mod.GodTool.SelectedPolityId;
+            }
+
+            foreach (uint pid in ctrl.World.Polities.Keys)
+            {
+                if (pid != LivingWorldController.PlayerPolityId)
+                {
+                    return pid;
+                }
+            }
+
+            return 0u;
+        }
+
+        private void WhisperWar()
+        {
+            LivingWorldController ctrl = _mod.Controller;
+            if (ctrl == null || !ctrl.IsInitialized) return;
+            uint target = ResolveInterventionTarget(ctrl);
+            if (target == 0u)
+            {
+                SGModAPI.Notify("Select or spawn a neighbor polity first.", 3f);
+                return;
+            }
+            ctrl.WhisperOfWar(LivingWorldController.PlayerPolityId, target);
+            _mod.NotifyWorldMutated("Whisper of War: conflict ignited with " + ctrl.World.Polities[target].Name);
+        }
+
+        private void ForcePeace()
+        {
+            LivingWorldController ctrl = _mod.Controller;
+            if (ctrl == null || !ctrl.IsInitialized) return;
+            uint target = ResolveInterventionTarget(ctrl);
+            if (target == 0u)
+            {
+                SGModAPI.Notify("Select or spawn a neighbor polity first.", 3f);
+                return;
+            }
+            ctrl.ForcePeace(LivingWorldController.PlayerPolityId, target);
+            _mod.NotifyWorldMutated("Force Peace: peace imposed with " + ctrl.World.Polities[target].Name);
+        }
+
+        private void TriggerRebellion()
+        {
+            LivingWorldController ctrl = _mod.Controller;
+            if (ctrl == null || !ctrl.IsInitialized) return;
+            uint target = ResolveInterventionTarget(ctrl);
+            if (target == 0u)
+            {
+                SGModAPI.Notify("Select or spawn a neighbor polity first.", 3f);
+                return;
+            }
+            if (!ctrl.World.Polities.TryGetValue(target, out PolityState targetPolity))
+            {
+                return;
+            }
+
+            TileCoord? seedTile = null;
+            ctrl.World.Sites.TryGetValue(targetPolity.HqSiteId, out BaseSiteState hq);
+            foreach (TileCoord t in targetPolity.OwnedTiles)
+            {
+                if (hq == null || !t.Equals(hq.Tile))
+                {
+                    seedTile = t;
+                    break;
+                }
+            }
+            if (!seedTile.HasValue)
+            {
+                SGModAPI.Notify("No non-HQ tile available for rebellion in " + targetPolity.Name, 3f);
+                return;
+            }
+
+            PolityState rebel = ctrl.TriggerRebellion(target, seedTile.Value);
+            _mod.EnqueuePendingSettlementOrders();
+            _mod.NotifyWorldMutated("Rebellion triggered! '" + rebel.Name + "' rose against " + targetPolity.Name);
+        }
+
+        private static TileCoord? FindRebellionSeedTile(LivingWorldController ctrl, PolityState target)
+        {
+            TileCoord hqTile = default(TileCoord);
+            bool hasHq = ctrl.World.Sites.TryGetValue(target.HqSiteId, out BaseSiteState hq);
+            if (hasHq)
+            {
+                hqTile = hq.Tile;
+            }
+
+            foreach (TileCoord t in target.OwnedTiles)
+            {
+                if (!hasHq || !t.Equals(hqTile))
+                {
+                    return t;
+                }
+            }
+
+            if (hasHq)
+            {
+                var offsets = new[] { new TileCoord(1, 0), new TileCoord(-1, 0), new TileCoord(0, 1), new TileCoord(0, -1) };
+                for (int i = 0; i < offsets.Length; i++)
+                {
+                    var candidate = new TileCoord(hqTile.X + offsets[i].X, hqTile.Y + offsets[i].Y);
+                    if (ctrl.IsTileInBounds(candidate))
+                    {
+                        return candidate;
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        private static string FormatWconLabel(WeaponsControlOrder order)
+        {
+            switch (order)
+            {
+                case WeaponsControlOrder.WeaponsTight: return "Tight";
+                case WeaponsControlOrder.WeaponsHold: return "Hold";
+                default: return "Free";
+            }
+        }
+
+        private void CycleWcon()
+        {
+            if (_mod.WarfareBridge == null)
+            {
+                return;
+            }
+            WeaponsControlOrder next = _mod.WarfareBridge.CyclePlayerWcon();
+            SGModAPI.Notify("Civis WCON: " + FormatWconLabel(next), 2.5f);
+        }
+
+        private void CycleBorders()
+        {
+            if (_mod.Controller == null || !_mod.Controller.IsInitialized)
+            {
+                return;
+            }
+            TerritoryEnforcementMode cur = _mod.Controller.SandboxSettings.TerritoryEnforcement;
+            TerritoryEnforcementMode next = cur == TerritoryEnforcementMode.StrictBlock
+                ? TerritoryEnforcementMode.WarnAndFriction
+                : cur == TerritoryEnforcementMode.WarnAndFriction
+                    ? TerritoryEnforcementMode.GodBypass
+                    : TerritoryEnforcementMode.StrictBlock;
+            _mod.SetTerritoryEnforcement(next);
+        }
+
+        private void ToggleAiAutonomy()
+        {
+            if (_mod.Controller == null || !_mod.Controller.IsInitialized)
+            {
+                return;
+            }
+            GodSandboxSettings updated = _mod.Controller.SandboxSettings.Clone();
+            updated.AiAutonomyEnabled = !updated.AiAutonomyEnabled;
+            _mod.Controller.ApplySandboxSettings(updated);
+            SGModAPI.Notify("Civis AI Autonomy: " + (updated.AiAutonomyEnabled ? "ON" : "OFF"), 2.5f);
+        }
+
         private void SetGodToolMode(CivisMapToolMode mode)
         {
             if (_mod.GodTool == null)
@@ -714,6 +929,8 @@ namespace Civis.Metropolis.Mod
         {
             switch (role)
             {
+                case CombinedArmsUnitRole.IFV: return "ifv";
+                case CombinedArmsUnitRole.ReconUav: return "recon_uav";
                 case CombinedArmsUnitRole.MBT: return "main_battle_tank";
                 case CombinedArmsUnitRole.Artillery: return "spg_howitzer_155mm";
                 default: return "rifle_squad";
@@ -723,12 +940,31 @@ namespace Civis.Metropolis.Mod
         private void SelectMilitaryParcelTool(MilitaryParcelDef def)
         {
             _activeParcelSlot = def.Slot;
+            NativeToolbarAndParcelShim.SetActiveMilitaryParcelSlot(def.Slot);
+
+            try
+            {
+                // Arm native LotTool so players zone a real road-snapped parcel.
+                // The shim stamps the active Civis slot onto the live lot preview/build.
+                if (ToolManager._ != null)
+                {
+                    ToolManager._.SwitchTool("LotTool");
+                    NativeToolbarAndParcelShim.SetActiveMilitaryParcelSlot(def.Slot);
+                    SGModAPI.Notify("Civis Parcel Ready: " + def.DisplayName + " (native zoning armed)", 3f);
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                _mod.LogWarning("[CivisMetropolis] Native parcel arm failed, falling back to Civis tool: " + ex.Message);
+            }
+
             if (_mod.GodTool != null)
             {
                 _mod.GodTool.SelectedFacilityId = def.StructureId;
-                _mod.GodTool.Mode = CivisMapToolMode.BuildFacility;
+                _mod.GodTool.Mode = CivisMapToolMode.BuildNativeParcel;
                 SGModAPI.OpenTool(_mod.GodTool);
-                SGModAPI.Notify("Civis Parcel Ready: " + def.DisplayName + " (click owned tile to construct)", 3f);
+                SGModAPI.Notify("Civis Parcel Ready: " + def.DisplayName + " (fallback Civis tool)", 3f);
             }
         }
 
@@ -739,9 +975,17 @@ namespace Civis.Metropolis.Mod
                 return;
             }
 
-            SGModAPI.LotBuilt += OnLotBuilt;
-            SGModAPI.LotRemoved += OnLotRemoved;
-            _lotEventsSubscribed = true;
+            try
+            {
+                SGModAPI.LotBuilt += OnLotBuilt;
+                SGModAPI.LotRemoved += OnLotRemoved;
+                _lotEventsSubscribed = true;
+            }
+            catch (Exception ex)
+            {
+                _lotEventsSubscribed = false;
+                _mod.LogWarning("[CivisMetropolis] NativeCivisBottomToolbar lot-event registration failed (non-fatal): " + ex.Message);
+            }
         }
 
         private void UnsubscribeLotEvents()
@@ -751,57 +995,74 @@ namespace Civis.Metropolis.Mod
                 return;
             }
 
-            SGModAPI.LotBuilt -= OnLotBuilt;
-            SGModAPI.LotRemoved -= OnLotRemoved;
-            _lotEventsSubscribed = false;
+            try
+            {
+                SGModAPI.LotBuilt -= OnLotBuilt;
+                SGModAPI.LotRemoved -= OnLotRemoved;
+            }
+            catch (Exception ex)
+            {
+                _mod.LogWarning("[CivisMetropolis] NativeCivisBottomToolbar lot-event unregistration failed: " + ex.Message);
+            }
+            finally
+            {
+                _lotEventsSubscribed = false;
+            }
         }
 
         private void OnLotBuilt(LotUnit lot)
         {
-            if (_disposed || lot == null || lot.data == null)
+            try
             {
-                return;
+                if (_disposed || lot == null || lot.data == null)
+                {
+                    return;
+                }
+
+                ServiceType svc = (ServiceType)lot.data.service;
+                if (!NativeToolbarAndParcelShim.IsCivisServiceSlot(svc))
+                {
+                    return;
+                }
+
+                if (_mod.Controller == null || !_mod.Controller.IsInitialized || _mod.EconomyBridge?.Engine == null)
+                {
+                    return;
+                }
+
+                MilitaryParcelDef def = FindParcelDef(svc);
+                TileCoord tile = _mod.Controller.Grid.WorldToTile(new Vec3(lot.data.center.x, lot.data.center.y, lot.data.center.z));
+                uint playerId = LivingWorldController.PlayerPolityId;
+                uint siteId = AllocateSiteId(lot.data.lotIndex);
+                uint primaryDepot = _mod.EconomyBridge.FindPolitySupplyDepotOrHq(playerId);
+
+                FacilityInstance inst = _mod.EconomyBridge.Engine.RegisterFacility(
+                    polityId: playerId,
+                    siteId: siteId,
+                    structureId: def.StructureId,
+                    displayName: def.DisplayName + " #" + siteId.ToString(CultureInfo.InvariantCulture),
+                    tile: tile,
+                    isCoastal: _mod.FacilityBridge != null && _mod.FacilityBridge.IsTileCoastal(_mod.Controller.Grid, tile),
+                    roadDistanceToHousingMeters: 250,
+                    accessRoadEdgeId: string.Empty,
+                    primarySupplyDepotSiteId: primaryDepot,
+                    alreadyConstructed: true);
+
+                _mod.EconomyBridge.ConnectFacilityToRoadGraph(inst);
+
+                AttachParcelMeta(lot.data, new CivisParcelMeta
+                {
+                    PolityId = playerId,
+                    SiteId = siteId,
+                    StructureId = def.StructureId,
+                    ServiceSlot = svc,
+                    DisplayName = def.DisplayName
+                });
             }
-
-            ServiceType svc = (ServiceType)lot.data.service;
-            if (!NativeToolbarAndParcelShim.IsCivisServiceSlot(svc))
+            catch (Exception ex)
             {
-                return;
+                _mod.LogWarning("[CivisMetropolis] NativeCivisBottomToolbar.OnLotBuilt failed (non-fatal): " + ex.Message);
             }
-
-            if (_mod.Controller == null || !_mod.Controller.IsInitialized || _mod.EconomyBridge?.Engine == null)
-            {
-                return;
-            }
-
-            MilitaryParcelDef def = FindParcelDef(svc);
-            TileCoord tile = _mod.Controller.Grid.WorldToTile(new Vec3(lot.data.center.x, lot.data.center.y, lot.data.center.z));
-            uint playerId = LivingWorldController.PlayerPolityId;
-            uint siteId = 2000u + (uint)Mathf.Max(0, lot.data.lotIndex);
-            uint primaryDepot = _mod.EconomyBridge.FindPolitySupplyDepotOrHq(playerId);
-
-            FacilityInstance inst = _mod.EconomyBridge.Engine.RegisterFacility(
-                polityId: playerId,
-                siteId: siteId,
-                structureId: def.StructureId,
-                displayName: def.DisplayName + " #" + siteId.ToString(CultureInfo.InvariantCulture),
-                tile: tile,
-                isCoastal: _mod.FacilityBridge != null && _mod.FacilityBridge.IsTileCoastal(_mod.Controller.Grid, tile),
-                roadDistanceToHousingMeters: 250,
-                accessRoadEdgeId: string.Empty,
-                primarySupplyDepotSiteId: primaryDepot,
-                alreadyConstructed: true);
-
-            _mod.EconomyBridge.ConnectFacilityToRoadGraph(inst);
-
-            AttachParcelMeta(lot.data, new CivisParcelMeta
-            {
-                PolityId = playerId,
-                SiteId = siteId,
-                StructureId = def.StructureId,
-                ServiceSlot = svc,
-                DisplayName = def.DisplayName
-            });
         }
 
         private void OnLotRemoved(LotUnit lot)
@@ -860,6 +1121,16 @@ namespace Civis.Metropolis.Mod
                     return;
                 }
 
+                TMP_FontAsset nativeFont = null;
+                if (Census._ != null)
+                {
+                    TextMeshProUGUI nativeLabel = Census._.GetComponentInChildren<TextMeshProUGUI>(true);
+                    if (nativeLabel != null)
+                    {
+                        nativeFont = nativeLabel.font;
+                    }
+                }
+
                 _censusCardGo = new GameObject("CivisFacilityCensusCard", typeof(RectTransform), typeof(Image));
                 _censusCardGo.transform.SetParent(parent, false);
 
@@ -881,6 +1152,10 @@ namespace Civis.Metropolis.Mod
                 trt.offsetMin = new Vector2(10f, 0f);
                 trt.offsetMax = new Vector2(-10f, -4f);
                 _censusCardTitle = titleGo.GetComponent<TextMeshProUGUI>();
+                if (nativeFont != null)
+                {
+                    _censusCardTitle.font = nativeFont;
+                }
                 _censusCardTitle.fontSize = 14f;
                 _censusCardTitle.fontStyle = FontStyles.Bold;
                 _censusCardTitle.color = new Color(0.95f, 0.85f, 0.45f, 1f);
@@ -893,6 +1168,10 @@ namespace Civis.Metropolis.Mod
                 brt.offsetMin = new Vector2(10f, 6f);
                 brt.offsetMax = new Vector2(-10f, 0f);
                 _censusCardBody = bodyGo.GetComponent<TextMeshProUGUI>();
+                if (nativeFont != null)
+                {
+                    _censusCardBody.font = nativeFont;
+                }
                 _censusCardBody.fontSize = 12f;
                 _censusCardBody.color = Color.white;
             }
@@ -902,6 +1181,41 @@ namespace Civis.Metropolis.Mod
                 + "  |  Slot: " + meta.ServiceSlot
                 + "\nPolity #" + meta.PolityId + "  |  Status: OPERATIONAL";
             _censusCardGo.SetActive(true);
+        }
+
+        private uint AllocateSiteId(int lotIndex)
+        {
+            uint maxId = 2000u;
+            if (_mod.Controller != null && _mod.Controller.IsInitialized && _mod.Controller.World != null && _mod.Controller.World.Sites != null)
+            {
+                foreach (uint id in _mod.Controller.World.Sites.Keys)
+                {
+                    if (id > maxId)
+                    {
+                        maxId = id;
+                    }
+                }
+            }
+
+            foreach (CivisParcelMeta meta in _metaByLotIndex.Values)
+            {
+                if (meta != null && meta.SiteId > maxId)
+                {
+                    maxId = meta.SiteId;
+                }
+            }
+
+            uint candidate = maxId + 1u;
+            uint fallback = 2000u + (uint)Mathf.Max(0, lotIndex);
+            if (candidate < fallback)
+            {
+                candidate = fallback;
+            }
+            while (_mod.Controller != null && _mod.Controller.IsInitialized && _mod.Controller.World != null && _mod.Controller.World.Sites.ContainsKey(candidate))
+            {
+                candidate++;
+            }
+            return candidate;
         }
 
         private static MilitaryParcelDef FindParcelDef(ServiceType slot)

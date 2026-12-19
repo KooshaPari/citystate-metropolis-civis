@@ -102,6 +102,26 @@ namespace Civis.Metropolis.SoakHarness
                     List<string> ledgerErrors = ctrl.World.Ledger.CheckBalanced();
                     Program.Assert(ledgerErrors.Count == 0, $"CivisLedger unbalanced for {tier} on seed {seed}.");
 
+                    // P2-14: every difficulty/seed branch must also serialize under the 4096
+                    // root-field ceiling, including all nested root blocks and *_count fields.
+                    var saveEnvelope = new CivisMetropolisSaveEnvelope
+                    {
+                        FormatVersion = CivisMetropolisSaveCodec.CurrentFormatVersion,
+                        ModVersion = "0.7.0",
+                        CoreCommitSha = CoreSelfCheck.PinnedCoreCommitSha,
+                        ActivePackId = pack.PackId,
+                        MapWorldSizeMeters = ctrl.Bounds.WorldSizeMeters,
+                        MapGridDimension = ctrl.Grid.GridDimension,
+                        MapIsExtended = ctrl.Bounds.IsExtendedMap,
+                        MapBounds = ctrl.Bounds,
+                        GodSandbox = ctrl.SandboxSettings.Clone(),
+                        SettlementStates = ctrl.SnapshotSettlementStates(),
+                        UrbanState = new CivisUrbanPersistenceState(),
+                        World = ctrl.World
+                    };
+                    byte[] payload = CivisMetropolisSaveCodec.Serialize(saveEnvelope);
+                    Program.AssertRootFieldCounts(payload, (int)(seed % 1000UL));
+
                     int totalDir = plan.MayorDirectives.Count + plan.PresidentDirectives.Count + plan.GeneralDirectives.Count;
                     tierDirectives[t] = totalDir;
                     tierReservedTreasury[t] = plan.ReservedTreasuryMinor;

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using Civis.Metropolis.CoreAdapter;
@@ -45,6 +46,34 @@ namespace Civis.Metropolis.SoakHarness
             if (!condition)
             {
                 throw new InvalidOperationException("Assertion failed: " + message);
+            }
+        }
+
+        /// <summary>
+        /// P2-14 gate: assert the serialized world root and every named root collection stays
+        /// below Wsii.Civis.Core.CivisConstants.MaxFieldsPerBlock (4096) at this soak day.
+        /// </summary>
+        internal static void AssertRootFieldCounts(byte[] payload, int day)
+        {
+            Dictionary<string, int> fieldCounts = CivisMetropolisSaveCodec.ReadWorldFieldCounts(payload);
+            string[] requiredRootCounts =
+            {
+                "__root__", "polity_count", "site_count", "unit_count",
+                "convoy_count", "posting_count", "inventory"
+            };
+
+            foreach (string countKey in requiredRootCounts)
+            {
+                Assert(fieldCounts.TryGetValue(countKey, out int fieldCount),
+                    $"Missing root field count '{countKey}' at day {day}.");
+                Assert(fieldCount < 4096,
+                    $"Root field count '{countKey}' reached {fieldCount} (>= 4096) at day {day}.");
+            }
+
+            foreach (KeyValuePair<string, int> kv in fieldCounts)
+            {
+                Assert(kv.Value < 4096,
+                    $"Root field count '{kv.Key}' reached {kv.Value} (>= 4096) at day {day}.");
             }
         }
 

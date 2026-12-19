@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using Civis.Metropolis.CoreAdapter;
 using Civis.Metropolis.CoreAdapter.UrbanDesign;
+using Civis.Metropolis.Mod.HarmonyShims;
 using UnityEngine;
 using Wsii.Civis.Core;
 
@@ -66,8 +68,10 @@ namespace Civis.Metropolis.Mod
         private readonly Dictionary<uint, UrbanBuildPlan> _plansByPolity = new Dictionary<uint, UrbanBuildPlan>();
         private readonly HashSet<string> _materializedParcelKeys = new HashSet<string>();
         private readonly HashSet<string> _materializedRoadKeys = new HashSet<string>();
-        private readonly HashSet<string> _coordinatedBuildingKeys = new HashSet<string>();
         private readonly List<LotUnit> _spawnedLots = new List<LotUnit>();
+        private static readonly PropertyInfo AiCommittingProperty = typeof(AiSettlementBuilder).GetProperty(
+            "IsAiCommitting", BindingFlags.Public | BindingFlags.Static);
+        private static readonly float[] RoadSampleTs = { 0f, 0.25f, 0.5f, 0.75f, 1f };
 
         private GameObject _rootGo;
         private bool _disposed;
@@ -136,27 +140,18 @@ namespace Civis.Metropolis.Mod
                 return;
             }
 
-            // Phase 4 is no longer gated by an arbitrary dayCount/15 ceiling. Each plan
-            // advances one phase per cadence while terrain and budget allow, so growth
-            // follows the polity instead of a fixed calendar cap.
-            int highestPhase = 0;
-            foreach (KeyValuePair<uint, UrbanBuildPlan> kv in _plansByPolity)
-            {
-                if (kv.Value != null && kv.Value.CurrentPhase > highestPhase)
-                {
-                    highestPhase = kv.Value.CurrentPhase;
-                }
-            }
-
-            int targetPhase = Mathf.Clamp(highestPhase + 1, 0, 4);
-            if (dayCount <= 0)
-            {
-                targetPhase = 0;
-            }
+            // Growth is driven by each polity's own treasury/infrastructure milestone,
+            // never by the highest phase reached by some other polity.
             foreach (KeyValuePair<uint, UrbanBuildPlan> kv in _plansByPolity)
             {
                 UrbanBuildPlan plan = kv.Value;
-                if (plan == null || plan.CurrentPhase >= targetPhase)
+                if (plan == null || dayCount <= 0)
+                {
+                    continue;
+                }
+
+                int targetPhase = ResolveMilestonePhase(controller, kv.Key, plan);
+                if (plan.CurrentPhase >= targetPhase)
                 {
                     continue;
                 }
@@ -169,6 +164,188 @@ namespace Civis.Metropolis.Mod
                 catch (Exception ex)
                 {
                     _mod.LogWarning("[CivisMetropolis] UrbanBasePlanner phase advance warning for polity " + kv.Key + ": " + ex.Message);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Captures built plan phase and all materialized road/parcel IDs into a host-neutral
+        /// state block. The game save already owns the visual road/lot instances; this record
+        /// prevents the bridge from regenerating Phase 0 duplicates on reload (P1-9).
+        /// </summary>
+        public CivisUrbanPersistenceState SnapshotUrbanState()
+        {
+            var result = new CivisUrbanPersistenceState();
+            foreach (KeyValuePair<uint, UrbanBuildPlan> kv in _plansByPolity)
+            {
+                UrbanBuildPlan plan = kv.Value;
+                if (plan == null) continue;
+
+                var persisted = new PersistedUrbanPlan
+                {
+                    PolityId = plan.PolityId,
+                    Personality = (int)plan.Personality,
+                    CurrentPhase = plan.CurrentPhase,
+                    AnchorXMm = plan.AnchorXMm,
+                    AnchorZMm = plan.AnchorZMm,
+                    AxisYawMilliDeg = plan.AxisYawMilliDeg
+                };
+
+                foreach (RoadJunction j in plan.Junctions)
+                {
+                    if (j == null) continue;
+                    persisted.Junctions.Add(new PersistedUrbanJunction
+                    {
+                        JunctionId = j.JunctionId,
+                        XMm = j.XMm,
+                        ZMm = j.ZMm,
+                        ElevationMm = j.ElevationMm
+                    });
+                }
+
+                foreach (RoadSegment s in plan.Segments)
+                {
+                    if (s == null) continue;
+                    persisted.Roads.Add(new PersistedUrbanRoad
+                    {
+                        SegmentId = s.SegmentId,
+                        JunctionA = s.FromJunctionId,
+                        JunctionB = s.ToJunctionId,
+                        Class = (int)s.Class,
+                        WidthMm = s.WidthMm,
+                        MaxGradeBp = s.MaxGradeBp,
+                        Phase = s.Phase
+                    });
+                }
+
+                foreach (PlannedParcelLot p in plan.Parcels)
+                {
+                    if (p == null) continue;
+                    persisted.Parcels.Add(new PersistedUrbanParcel
+                    {
+                        ParcelId = p.ParcelId,
+                        PolityId = (int)p.PolityId,
+                        ZoneKind = (int)p.ZoneKind,
+                        FacilityRole = p.FacilityRole.HasValue ? (int)p.FacilityRole.Value : -1,
+                        CenterXMm = p.CenterXMm,
+                        CenterZMm = p.CenterZMm,
+                        WidthMm = p.WidthMm,
+                        DepthMm = p.DepthMm,
+                        YawMilliDeg = p.YawMilliDeg,
+                        Stories = p.Stories,
+                        StyleSeed = p.StyleSeed,
+                        NeedsPerimeterFence = p.NeedsPerimeterFence,
+                        FrontingSegmentId = p.FrontingSegmentId,
+                        Phase = p.Phase
+                    });
+                }
+
+                result.Plans.Add(persisted);
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// Rehydrates persisted plans into the live bridge. Materialized keys are seeded from
+        /// the saved IDs so neither roads nor buildings are spawned twice after reload.
+        /// </summary>
+        public void RestoreUrbanState(CivisUrbanPersistenceState state, LivingWorldController controller)
+        {
+            if (_disposed || state == null || state.Plans == null || controller == null || !controller.IsInitialized)
+            {
+                return;
+            }
+
+            foreach (PersistedUrbanPlan persisted in state.Plans)
+            {
+                if (persisted == null || persisted.PolityId == 0u) continue;
+                if (!controller.World.Polities.TryGetValue(persisted.PolityId, out PolityState polity) || polity == null)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    ComputeOwnedBoundsMm(controller.Grid, polity, out int minXMm, out int maxXMm, out int minZMm, out int maxZMm);
+                    UrbanBuildPlan plan = _planner.CreateInitialPlan(
+                        persisted.PolityId,
+                        Enum.IsDefined(typeof(PolityPersonality), persisted.Personality)
+                            ? (PolityPersonality)persisted.Personality
+                            : PolityDevelopmentEngine.DeterminePersonality(polity),
+                        _terrainField,
+                        minXMm,
+                        maxXMm,
+                        minZMm,
+                        maxZMm);
+
+                    plan.CurrentPhase = persisted.CurrentPhase;
+                    plan.AnchorXMm = persisted.AnchorXMm;
+                    plan.AnchorZMm = persisted.AnchorZMm;
+                    plan.AxisYawMilliDeg = persisted.AxisYawMilliDeg;
+                    plan.Junctions.Clear();
+                    plan.Segments.Clear();
+                    plan.Parcels.Clear();
+
+                    foreach (PersistedUrbanJunction j in persisted.Junctions ?? new List<PersistedUrbanJunction>())
+                    {
+                        if (j == null) continue;
+                        plan.Junctions.Add(new RoadJunction
+                        {
+                            JunctionId = j.JunctionId,
+                            XMm = j.XMm,
+                            ZMm = j.ZMm,
+                            ElevationMm = j.ElevationMm
+                        });
+                    }
+
+                    foreach (PersistedUrbanRoad r in persisted.Roads ?? new List<PersistedUrbanRoad>())
+                    {
+                        if (r == null) continue;
+                        plan.Segments.Add(new RoadSegment
+                        {
+                            SegmentId = r.SegmentId,
+                            FromJunctionId = r.JunctionA,
+                            ToJunctionId = r.JunctionB,
+                            Class = Enum.IsDefined(typeof(RoadClass), r.Class) ? (RoadClass)r.Class : RoadClass.Local,
+                            WidthMm = r.WidthMm,
+                            MaxGradeBp = r.MaxGradeBp,
+                            Phase = r.Phase
+                        });
+                        _materializedRoadKeys.Add(persisted.PolityId + ":" + r.SegmentId);
+                    }
+
+                    foreach (PersistedUrbanParcel p in persisted.Parcels ?? new List<PersistedUrbanParcel>())
+                    {
+                        if (p == null) continue;
+                        plan.Parcels.Add(new PlannedParcelLot
+                        {
+                            ParcelId = p.ParcelId,
+                            PolityId = (uint)Math.Max(0, p.PolityId),
+                            ZoneKind = Enum.IsDefined(typeof(UrbanZoneKind), p.ZoneKind) ? (UrbanZoneKind)p.ZoneKind : UrbanZoneKind.Residential,
+                            FacilityRole = p.FacilityRole >= 0 && Enum.IsDefined(typeof(FacilityRole), p.FacilityRole)
+                                ? (FacilityRole)p.FacilityRole
+                                : (FacilityRole?)null,
+                            CenterXMm = p.CenterXMm,
+                            CenterZMm = p.CenterZMm,
+                            WidthMm = p.WidthMm,
+                            DepthMm = p.DepthMm,
+                            YawMilliDeg = p.YawMilliDeg,
+                            Stories = p.Stories,
+                            StyleSeed = p.StyleSeed,
+                            NeedsPerimeterFence = p.NeedsPerimeterFence,
+                            FrontingSegmentId = p.FrontingSegmentId,
+                            Phase = p.Phase
+                        });
+                        _materializedParcelKeys.Add(persisted.PolityId + ":" + p.ParcelId);
+                    }
+
+                    _plansByPolity[persisted.PolityId] = plan;
+                }
+                catch (Exception ex)
+                {
+                    _mod.LogWarning("[CivisMetropolis] UrbanBasePlanner restore skipped for polity "
+                        + persisted.PolityId + ": " + ex.Message);
                 }
             }
         }
@@ -188,7 +365,6 @@ namespace Civis.Metropolis.Mod
             _spawnedLots.Clear();
             _materializedParcelKeys.Clear();
             _materializedRoadKeys.Clear();
-            _coordinatedBuildingKeys.Clear();
             _plansByPolity.Clear();
 
             if (_rootGo != null)
@@ -242,8 +418,9 @@ namespace Civis.Metropolis.Mod
                     continue;
                 }
 
-                TryCoordinateAiBuilding(plan, p, cx, cz, yawDeg, floors);
-
+                // DetachedVpigLotSpawner is the single visual parcel path for this bridge.
+                // AiSettlementBuilder.TrySpawnCoordinatedBuilding would place a second
+                // building at the same coordinates, so it is deliberately not called here.
                 LotUnit lu = DetachedVpigLotSpawner.SpawnDetachedVpigParcel(
                     parent: _rootGo.transform,
                     name: "CivisUrban_P" + plan.PolityId + "_" + p.ParcelId,
@@ -304,6 +481,10 @@ namespace Civis.Metropolis.Mod
                 int width = seg.Class == RoadClass.Arterial ? 12 : 6;
                 byte style = AiSettlementBuilder.FindRoadStyle(width);
                 SGModEdit.StraightHandles(start, end, out Vector3 h0, out Vector3 h1);
+                bool previousGate = TerritoryBuildGateShim.BypassTerritoryGate;
+                bool previousAiCommit = GetAiCommitting();
+                TerritoryBuildGateShim.BypassTerritoryGate = true;
+                SetAiCommitting(true);
                 try
                 {
                     if (SGModEdit.TryAddRoad(start, h0, h1, end, width, style, out _, out _))
@@ -315,53 +496,71 @@ namespace Civis.Metropolis.Mod
                 {
                     _mod.LogWarning("[CivisMetropolis] UrbanBasePlanner road " + key + " skipped: " + ex.Message);
                 }
+                finally
+                {
+                    SetAiCommitting(previousAiCommit);
+                    TerritoryBuildGateShim.BypassTerritoryGate = previousGate;
+                }
             }
         }
 
-        private void TryCoordinateAiBuilding(UrbanBuildPlan plan, PlannedParcelLot parcel, float cx, float cz, float yawDeg, byte floors)
+        /// <summary>
+        /// Derives the next phase from real treasury (same 75k-minor-unit wealth step used by
+        /// PolityDevelopmentEngine) and already-built road/building infrastructure, capped to
+        /// one phase per cadence so a wealthy polity cannot jump the whole build at once.
+        /// </summary>
+        private static int ResolveMilestonePhase(LivingWorldController controller, uint polityId, UrbanBuildPlan plan)
         {
-            AiSettlementBuilder builder = _mod?.SettlementBuilder;
-            if (builder == null)
+            int wealthSteps = 0;
+            int infrastructureSteps = 0;
+
+            if (controller.World != null && controller.World.Polities != null
+                && controller.World.Polities.TryGetValue(polityId, out PolityState polity) && polity != null)
             {
-                return;
+                wealthSteps = (int)Math.Min(4L, Math.Max(0L, polity.TreasuryMinor / 75000L));
             }
 
-            string key = plan.PolityId + ":" + parcel.ParcelId;
-            if (!_coordinatedBuildingKeys.Add(key))
+            if (controller.SettlementStates != null
+                && controller.SettlementStates.TryGetValue(polityId, out PolitySettlementState state) && state != null)
             {
-                return;
+                int built = state.BuiltRoadSpurs + (state.BuiltBuildings == null ? 0 : state.BuiltBuildings.Count)
+                    + (state.RoadGraph == null ? 0 : state.RoadGraph.EdgeCount);
+                infrastructureSteps = Mathf.Clamp(built / 2, 0, 4);
             }
 
-            BuildingStyleKind style;
-            switch (parcel.ZoneKind)
+            int milestone = Mathf.Max(wealthSteps, infrastructureSteps);
+            return Mathf.Clamp(Mathf.Min(milestone, plan.CurrentPhase + 1), 0, 4);
+        }
+
+        // IsAiCommitting has a private setter; reflection keeps this lane scoped to this file
+        // while preserving the previous value even when an AI order is already committing.
+        private static bool GetAiCommitting()
+        {
+            try
             {
-                case UrbanZoneKind.CivicCore:
-                case UrbanZoneKind.MilitaryBase:
-                    style = BuildingStyleKind.CivicHq;
-                    break;
-                case UrbanZoneKind.Commercial:
-                    style = BuildingStyleKind.Commercial;
-                    break;
-                case UrbanZoneKind.Industrial:
-                case UrbanZoneKind.Logistics:
-                case UrbanZoneKind.Waterfront:
-                    style = BuildingStyleKind.Industrial;
-                    break;
-                default:
-                    style = BuildingStyleKind.Residential;
-                    break;
+                MethodInfo getter = AiCommittingProperty == null ? null : AiCommittingProperty.GetGetMethod(true);
+                object value = getter == null ? null : getter.Invoke(null, null);
+                return value is bool && (bool)value;
             }
-
-            var placement = new PlannedBuildingPlacement(
-                cx, cz, yawDeg,
-                Mathf.Clamp(Mathf.RoundToInt((parcel.WidthMm * 0.001f) / DetachedVpigLotSpawner.CellSizeMeters), 2, 5),
-                Mathf.Clamp(Mathf.RoundToInt((parcel.DepthMm * 0.001f) / DetachedVpigLotSpawner.CellSizeMeters), 2, 5),
-                floors,
-                style);
-
-            if (!builder.TrySpawnCoordinatedBuilding(plan.PolityId, placement))
+            catch
             {
-                _coordinatedBuildingKeys.Remove(key);
+                return false;
+            }
+        }
+
+        private static void SetAiCommitting(bool value)
+        {
+            try
+            {
+                MethodInfo setter = AiCommittingProperty == null ? null : AiCommittingProperty.GetSetMethod(true);
+                if (setter != null)
+                {
+                    setter.Invoke(null, new object[] { value });
+                }
+            }
+            catch
+            {
+                // Fail-soft: the territory gate still guards the commit.
             }
         }
 
@@ -369,18 +568,29 @@ namespace Civis.Metropolis.Mod
         {
             Vector3 moveX = rot * Vector3.right * DetachedVpigLotSpawner.CellSizeMeters;
             Vector3 moveZ = rot * Vector3.forward * DetachedVpigLotSpawner.CellSizeMeters;
-            var probes = new List<Vector3>(9)
+            Vector3 spanX = moveX * (cols - 1);
+            Vector3 spanZ = moveZ * (rows - 1);
+            var probes = new List<Vector3>(25);
+            // Full perimeter: both Z edges and both X edges at 0/25/50/75/100%.
+            for (int s = 0; s < RoadSampleTs.Length; s++)
             {
-                origin,
-                origin + moveX * (cols - 1) * 0.5f + moveZ * (rows - 1) * 0.5f,
-                origin + moveX * (cols - 1),
-                origin + moveZ * (rows - 1),
-                origin + moveX * (cols - 1) + moveZ * (rows - 1),
-                origin + moveX * (cols - 1) * 0.5f,
-                origin + moveX * (cols - 1) + moveZ * (rows - 1) * 0.5f,
-                origin + moveX * (cols - 1) * 0.5f + moveZ * (rows - 1),
-                origin + moveZ * (rows - 1) * 0.5f
-            };
+                probes.Add(origin + spanX * RoadSampleTs[s]);
+                probes.Add(origin + spanX * RoadSampleTs[s] + spanZ);
+                if (s > 0 && s < RoadSampleTs.Length - 1)
+                {
+                    probes.Add(origin + spanZ * RoadSampleTs[s]);
+                    probes.Add(origin + spanX + spanZ * RoadSampleTs[s]);
+                }
+            }
+            // Interior grid so a road crossing the middle of a large footprint is caught.
+            for (int ix = 1; ix < RoadSampleTs.Length - 1; ix++)
+            {
+                for (int iz = 1; iz < RoadSampleTs.Length - 1; iz++)
+                {
+                    probes.Add(origin + spanX * RoadSampleTs[ix] + spanZ * RoadSampleTs[iz]);
+                }
+            }
+
             for (int i = 0; i < probes.Count; i++)
             {
                 if (IsNearRoad(probes[i], clearanceMeters))
@@ -408,12 +618,15 @@ namespace Civis.Metropolis.Mod
                         continue;
                     }
 
-                    Vector3 mid = SGModEdit.PointOn(road, 0.5f);
                     float width = road.width > 0f ? road.width : 12f;
-                    if (Vector2.Distance(new Vector2(center.x, center.z), new Vector2(mid.x, mid.z))
-                        <= clearanceMeters + width * 0.5f)
+                    float limit = clearanceMeters + width * 0.5f;
+                    for (int s = 0; s < RoadSampleTs.Length; s++)
                     {
-                        return true;
+                        Vector3 sample = SGModEdit.PointOn(road, RoadSampleTs[s]);
+                        if (Vector2.Distance(new Vector2(center.x, center.z), new Vector2(sample.x, sample.z)) <= limit)
+                        {
+                            return true;
+                        }
                     }
                 }
             }

@@ -29,6 +29,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Civis.Metropolis.ArsenalTes
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Civis.Metropolis.SoakHarness", "tests\Civis.Metropolis.SoakHarness\Civis.Metropolis.SoakHarness.csproj", "{F2474F4B-707C-4DCB-9779-F5681FD0D630}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Civis.Metropolis.ThemePackTests", "tests\Civis.Metropolis.ThemePackTests\Civis.Metropolis.ThemePackTests.csproj", "{3DB45919-F822-4D93-B135-A88BF2A13198}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -171,6 +173,18 @@ Global
 		{F2474F4B-707C-4DCB-9779-F5681FD0D630}.Release|x64.Build.0 = Release|Any CPU
 		{F2474F4B-707C-4DCB-9779-F5681FD0D630}.Release|x86.ActiveCfg = Release|Any CPU
 		{F2474F4B-707C-4DCB-9779-F5681FD0D630}.Release|x86.Build.0 = Release|Any CPU
+		{3DB45919-F822-4D93-B135-A88BF2A13198}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{3DB45919-F822-4D93-B135-A88BF2A13198}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{3DB45919-F822-4D93-B135-A88BF2A13198}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{3DB45919-F822-4D93-B135-A88BF2A13198}.Debug|x64.Build.0 = Debug|Any CPU
+		{3DB45919-F822-4D93-B135-A88BF2A13198}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{3DB45919-F822-4D93-B135-A88BF2A13198}.Debug|x86.Build.0 = Debug|Any CPU
+		{3DB45919-F822-4D93-B135-A88BF2A13198}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{3DB45919-F822-4D93-B135-A88BF2A13198}.Release|Any CPU.Build.0 = Release|Any CPU
+		{3DB45919-F822-4D93-B135-A88BF2A13198}.Release|x64.ActiveCfg = Release|Any CPU
+		{3DB45919-F822-4D93-B135-A88BF2A13198}.Release|x64.Build.0 = Release|Any CPU
+		{3DB45919-F822-4D93-B135-A88BF2A13198}.Release|x86.ActiveCfg = Release|Any CPU
+		{3DB45919-F822-4D93-B135-A88BF2A13198}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -183,5 +197,6 @@ Global
 		{8222E672-B9C9-4112-82A5-DA8E092B0703} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{9D0DAC07-4D75-4F6F-9674-64E21DCC7B69} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{F2474F4B-707C-4DCB-9779-F5681FD0D630} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{3DB45919-F822-4D93-B135-A88BF2A13198} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 	EndGlobalSection
 EndGlobal

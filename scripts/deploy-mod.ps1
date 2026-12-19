@@ -108,8 +108,45 @@ try {
     Copy-Item $locEnJson (Join-Path $stageDir "Loc\English.json") -Force
     New-Item -ItemType Directory -Path (Join-Path $stageDir "assets\models") -Force | Out-Null
     New-Item -ItemType Directory -Path (Join-Path $stageDir "assets\textures") -Force | Out-Null
-    Copy-Item (Join-Path $cleanRoomRoot "models\*.fbx") (Join-Path $stageDir "assets\models") -Force
-    Copy-Item (Join-Path $cleanRoomRoot "textures\*.png") (Join-Path $stageDir "assets\textures") -Force
+    # Stage clean-room assets into both supported layouts. The runtime resolves
+    # assets/civis-modern-props/{models,textures} first and falls back to assets/{models,textures};
+    # copying both keeps existing installations unchanged and accepts either staged source layout.
+    $assetSources = @(
+        (Join-Path $repoRoot "assets\civis-modern-props"),
+        (Join-Path $repoRoot "assets")
+    )
+    $assetLayouts = @(
+        @{ Source = "models"; Destination = (Join-Path $stageDir "assets\models"); Pattern = "*.fbx" },
+        @{ Source = "textures"; Destination = (Join-Path $stageDir "assets\textures"); Pattern = "*.png" }
+    )
+    foreach ($assetSource in $assetSources) {
+        foreach ($layout in $assetLayouts) {
+            $sourceDir = Join-Path $assetSource $layout.Source
+            if (-not (Test-Path $sourceDir)) {
+                continue
+            }
+            New-Item -ItemType Directory -Path $layout.Destination -Force | Out-Null
+            $files = Get-ChildItem -Path $sourceDir -Filter $layout.Pattern -File
+            if ($files.Count -gt 0) {
+                Copy-Item -Path $files.FullName -Destination $layout.Destination -Force
+            }
+        }
+    }
+    # Also preserve the nested layout installed on disk for runtimes that prefer it.
+    foreach ($assetSource in $assetSources) {
+        foreach ($layout in $assetLayouts) {
+            $sourceDir = Join-Path $assetSource $layout.Source
+            if (-not (Test-Path $sourceDir)) {
+                continue
+            }
+            $nestedDestination = Join-Path (Join-Path $stageDir "assets\civis-modern-props") $layout.Source
+            New-Item -ItemType Directory -Path $nestedDestination -Force | Out-Null
+            $files = Get-ChildItem -Path $sourceDir -Filter $layout.Pattern -File
+            if ($files.Count -gt 0) {
+                Copy-Item -Path $files.FullName -Destination $nestedDestination -Force
+            }
+        }
+    }
     Copy-Item $cleanRoomEvidence (Join-Path $stageDir "LICENSE-EVIDENCE.md") -Force
     Copy-Item (Join-Path $cleanRoomSource "*.json") (Join-Path $stageDir "Source") -Force
     Copy-Item (Join-Path $cleanRoomSource "*.fbx") (Join-Path $stageDir "Source") -Force

@@ -87,6 +87,8 @@ namespace Civis.Metropolis.Mod
         public CombinedArmsTickSummary LastCombatSummary { get; private set; }
         public bool WaterGridBaked => _waterBakeComplete;
         public int ActiveSmokeCount => _activeSmokeKeys.Count;
+        internal bool ConvoyMaterialReady => _convoyMat != null;
+        internal bool ShellMaterialReady => _shellMat != null;
 
         public void SetSitePlanner(IAiFacilitySitePlanner planner)
         {
@@ -167,6 +169,75 @@ namespace Civis.Metropolis.Mod
         public int GetPolityTechTier(uint polityId)
         {
             return _polityTechTiers.TryGetValue(polityId, out int tier) ? tier : 1;
+        }
+
+        /// <summary>
+        /// Captures per-lot structural HP from the live UrbanDamageTracker.
+        /// </summary>
+        public List<PersistedUrbanLotDamage> SnapshotUrbanDamage()
+        {
+            var result = new List<PersistedUrbanLotDamage>();
+            if (Battlefield == null || Battlefield.UrbanDamage == null)
+            {
+                return result;
+            }
+
+            foreach (UrbanLotState lot in Battlefield.UrbanDamage.Lots.Values)
+            {
+                if (lot == null) continue;
+                result.Add(new PersistedUrbanLotDamage
+                {
+                    LotId = lot.LotId,
+                    OwnerPolityId = lot.OwnerPolityId,
+                    TileX = lot.Tile.X,
+                    TileY = lot.Tile.Y,
+                    BaseOutputCapacity = lot.BaseOutputCapacity,
+                    BaseHousingCapacity = lot.BaseHousingCapacity,
+                    BaseSteelPartsCost = lot.BaseSteelPartsCost,
+                    BaseLaborUnits = lot.BaseLaborUnits,
+                    StructuralHpBp = lot.StructuralHpBp
+                });
+            }
+
+            result.Sort((a, b) => a.LotId.CompareTo(b.LotId));
+            return result;
+        }
+
+        /// <summary>
+        /// Rehydrates structural HP into a fresh UrbanDamageTracker without emitting
+        /// collapse events for lots that were already damaged before the save.
+        /// </summary>
+        public void RestoreUrbanDamage(List<PersistedUrbanLotDamage> savedLots)
+        {
+            if (savedLots == null || Battlefield == null || Battlefield.UrbanDamage == null)
+            {
+                return;
+            }
+
+            foreach (PersistedUrbanLotDamage lot in savedLots)
+            {
+                if (lot == null || lot.LotId <= 0 || Battlefield.UrbanDamage.TryGetLot(lot.LotId, out _))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    UrbanLotState restoredLot = Battlefield.UrbanDamage.RegisterLot(
+                        lot.LotId,
+                        lot.OwnerPolityId,
+                        new TileCoord(lot.TileX, lot.TileY),
+                        Math.Max(0, lot.BaseOutputCapacity),
+                        Math.Max(0, lot.BaseHousingCapacity),
+                        Math.Max(0, lot.BaseSteelPartsCost),
+                        Math.Max(0, lot.BaseLaborUnits));
+                    restoredLot.RestoreStructuralHpBpForPersistence(lot.StructuralHpBp);
+                }
+                catch (Exception ex)
+                {
+                    _mod.LogWarning("[CivisMetropolis] Urban damage restore skipped for lot " + lot.LotId + ": " + ex.Message);
+                }
+            }
         }
 
         public WeaponsControlOrder CyclePlayerWcon()

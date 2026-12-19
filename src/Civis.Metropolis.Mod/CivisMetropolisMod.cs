@@ -21,12 +21,12 @@ namespace Civis.Metropolis.Mod
     }
 
     /// <summary>
-    /// Citystate Metropolis entry point for Civis Metropolis (Phase M1.5 — Playtest Feedback Upgrade:
+    /// Citystate Metropolis entry point for Civis Metropolis (Phase M1.5 â€” Playtest Feedback Upgrade:
     /// Native Docked UX, Sovereign Territory Build Gating, Physical Starter Camps & Autonomous AI).
     /// </summary>
     public sealed class CivisMetropolisMod : SGCodeMod
     {
-        public const string ModVersion = "0.6.1";
+        public const string ModVersion = "0.7.0";
         private const string LogPrefix = "[CivisMetropolis] ";
 
         public static CivisMetropolisMod Instance { get; private set; }
@@ -62,8 +62,10 @@ namespace Civis.Metropolis.Mod
         private GodSandboxSettings _loadedSandbox;
         private List<PolitySettlementState> _loadedSettlements;
         private TandemPersistenceState _loadedTandemState;
+        private CivisUrbanPersistenceState _loadedUrbanState;
         private string _loadedSaveFolder;
         private bool _loadedFromSaveFile;
+        private CivisSmokeProbe _smokeProbe;
 
         public override void OnLoad()
         {
@@ -221,6 +223,7 @@ namespace Civis.Metropolis.Mod
                     _loadedSandbox = envelope.GodSandbox ?? new GodSandboxSettings();
                     _loadedSettlements = envelope.SettlementStates ?? new List<PolitySettlementState>();
                     _loadedTandemState = envelope.TandemState ?? new TandemPersistenceState();
+                    _loadedUrbanState = envelope.UrbanState ?? new CivisUrbanPersistenceState();
                     _loadedSaveFolder = folder;
                     _loadedFromSaveFile = true;
                     Log(LogPrefix + "Loaded civis-state.dat from save (v" + envelope.FormatVersion
@@ -241,6 +244,7 @@ namespace Civis.Metropolis.Mod
                 _loadedSandbox = null;
                 _loadedSettlements = null;
                 _loadedTandemState = null;
+                _loadedUrbanState = null;
                 _loadedFromSaveFile = false;
                 LogError(LogPrefix + "Failed to load civis-state.dat from '" + folder + "': " + ex.Message);
             }
@@ -291,9 +295,17 @@ namespace Civis.Metropolis.Mod
             // Enqueue any newly emitted starter camp orders (zero duplicates on M1.5 save reload!)
             EnqueuePendingSettlementOrders();
 
-            // Plan & materialize coherent terrain-aligned AI cities via UrbanBasePlanner + DetachedVpigLotSpawner
+            // Restore persisted plan phase/built IDs on reload; only fresh worlds get Phase 0 generation.
             if (UrbanPlanBridge == null) UrbanPlanBridge = new CitystateUrbanPlanBridge(this);
-            UrbanPlanBridge.InitializeForWorld(Controller);
+            if (_loadedFromSaveFile && _loadedUrbanState != null)
+            {
+                UrbanPlanBridge.RestoreUrbanState(_loadedUrbanState, Controller);
+                UrbanPlanBridge.InitializeForWorld(Controller);
+            }
+            else
+            {
+                UrbanPlanBridge.InitializeForWorld(Controller);
+            }
 
             // Initialize unified M2+M3 Tandem bridges (Facility Catalog, Economy/Traffic, Warfare/AI)
             if (_baseCatalog != null)
@@ -307,6 +319,12 @@ namespace Civis.Metropolis.Mod
                 WarfareBridge.InitializeForCity(Controller, EconomyBridge, FacilityBridge, _loadedTandemState);
                 if (FullWarfareBridge == null) FullWarfareBridge = new TandemFullWarfareBridge(this);
                 FullWarfareBridge.InitializeForCity(Controller, EconomyBridge, FacilityBridge, _loadedTandemState);
+
+                if (_loadedFromSaveFile && _loadedUrbanState != null)
+                {
+                    WarfareBridge.RestoreUrbanDamage(_loadedUrbanState.DamagedLots);
+                    FullWarfareBridge.RestoreCheckpoints(_loadedUrbanState.Checkpoints);
+                }
             }
 
             if (OverlayRenderer != null)
@@ -318,6 +336,16 @@ namespace Civis.Metropolis.Mod
 
             DockedToolbar?.Refresh();
             DiplomacyDrawer?.Refresh();
+
+            if (CivisSmokeProbe.Enabled)
+            {
+                _smokeProbe = new CivisSmokeProbe(this);
+                Log(LogPrefix + "CIVIS_SMOKE_TEST=1 detected; deterministic smoke probe will run during play frames.");
+            }
+            else
+            {
+                _smokeProbe = null;
+            }
 
             string mode = _loadedFromSaveFile
                 ? "restored-from-civis-state"
@@ -360,6 +388,7 @@ namespace Civis.Metropolis.Mod
                         PolityTechTiers = WarfareBridge != null ? WarfareBridge.SnapshotTechTiers() : new Dictionary<uint, int>(),
                         PolityWcon = WarfareBridge != null ? WarfareBridge.SnapshotWcon() : new Dictionary<uint, int>()
                     },
+                    UrbanState = BuildUrbanPersistenceSnapshot(),
                     SavedUtc = DateTime.UtcNow.ToString("O"),
                     World = Controller.World
                 };
@@ -378,6 +407,34 @@ namespace Civis.Metropolis.Mod
             {
                 LogError(LogPrefix + "Failed to save civis-state.dat: " + ex.Message);
             }
+        }
+
+        private CivisUrbanPersistenceState BuildUrbanPersistenceSnapshot()
+        {
+            var state = UrbanPlanBridge != null
+                ? UrbanPlanBridge.SnapshotUrbanState()
+                : new CivisUrbanPersistenceState();
+
+            if (WarfareBridge != null)
+            {
+                state.DamagedLots = WarfareBridge.SnapshotUrbanDamage();
+                state.PolityDamageBp = new Dictionary<uint, int>();
+                foreach (PersistedUrbanLotDamage lot in state.DamagedLots)
+                {
+                    int maxHp = CivisConstants.BasisPointsMax;
+                    int missingHp = Math.Max(0, maxHp - Math.Min(maxHp, lot.StructuralHpBp));
+                    if (missingHp <= 0) continue;
+                    state.PolityDamageBp[lot.OwnerPolityId] =
+                        (state.PolityDamageBp.TryGetValue(lot.OwnerPolityId, out int prior) ? prior : 0) + missingHp;
+                }
+            }
+
+            if (FullWarfareBridge != null)
+            {
+                state.Checkpoints = FullWarfareBridge.SnapshotCheckpoints();
+            }
+
+            return state;
         }
 
         public override void OnSceneUnloading()
@@ -400,7 +457,7 @@ namespace Civis.Metropolis.Mod
             string commitSha = GetAssemblyMetadata("CivisModCommitSha", "dev-local");
             string selfCheckStatus = _selfCheckReport != null ? _selfCheckReport.SummaryLine : "NOT RUN";
             string packSummary = _activePack != null
-                ? (_activePack.PackId + " (" + _activePack.DisplayName + ") — "
+                ? (_activePack.PackId + " (" + _activePack.DisplayName + ") â€” "
                     + _activePack.Units.Count + " units, "
                     + _activePack.PolityArchetypes.Count + " polity archetypes"
                     + (_activePack.OverrideApplied ? ", override=" + _activePack.OverridePackId : string.Empty))
@@ -409,7 +466,7 @@ namespace Civis.Metropolis.Mod
                 ? _liveBounds.FormatSummary()
                 : "No city loaded yet (discovered live on OnCityReady)";
 
-            ui.AddHeader("Civis Metropolis — M1.5 Status & Health");
+            ui.AddHeader("Civis Metropolis â€” M1.5 Status & Health");
             ui.AddText("Mod Version: v" + ModVersion + "  |  Commit: " + commitSha);
             ui.AddText("Pinned Core: Wsii.Civis.Core @ " + CoreSelfCheck.PinnedCoreShortSha + " (netstandard2.1)");
             ui.AddText("CoreSelfCheck: " + selfCheckStatus);
@@ -528,6 +585,16 @@ namespace Civis.Metropolis.Mod
             {
                 SGModAPI.OpenTool(GodTool);
             }
+        }
+
+        internal void TickSmokeProbe()
+        {
+            if (_smokeProbe == null || _smokeProbe.IsCompleted)
+            {
+                return;
+            }
+
+            _smokeProbe.Tick();
         }
 
         public void OnCivisToolOpened()
@@ -767,7 +834,7 @@ namespace Civis.Metropolis.Mod
             EconomyBridge?.MarkRoadGraphDirty();
         }
 
-        private void OnDayPassed()
+        internal void OnDayPassed()
         {
             if (Controller == null || !Controller.IsInitialized)
             {
@@ -903,6 +970,7 @@ namespace Civis.Metropolis.Mod
             _loadedSandbox = null;
             _loadedSettlements = null;
             _loadedTandemState = null;
+            _loadedUrbanState = null;
             _loadedSaveFolder = null;
             _loadedFromSaveFile = false;
         }
