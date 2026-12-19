@@ -256,11 +256,19 @@ namespace Civis.Metropolis.CoreAdapter.Economy
 
             if (!World.Sites.ContainsKey(siteId))
             {
+                SiteType siteType = MapStructureToSiteType(def.Role);
+                if (!PolityDevelopmentEngine.CanCreateNonHqWorldSite(World, siteType))
+                {
+                    throw new InvalidOperationException(
+                        "Cannot register facility '" + structureId + "' at site " + siteId
+                        + ": world site cap " + PolityDevelopmentEngine.MaxWorldSites + " reached.");
+                }
+
                 World.Sites[siteId] = new BaseSiteState
                 {
                     SiteId = siteId,
                     Name = string.IsNullOrWhiteSpace(displayName) ? def.DisplayName : displayName,
-                    Type = MapStructureToSiteType(def.Role),
+                    Type = siteType,
                     OwnerPolityId = polityId,
                     Tile = tile,
                     SupplyLevelBp = 0

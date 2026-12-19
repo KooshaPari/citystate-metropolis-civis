@@ -184,6 +184,206 @@ namespace Civis.Metropolis.CoreAdapter
         /// </summary>
         public const int MaxWorldSites = 512;
 
+        /// <summary>
+        /// Shared Unity-free capacity check for non-HQ world sites. HQ/MainHQ sites are
+        /// exempt because save identity depends on them. Other site types must refuse to create
+        /// a site once the world is at or above the save-format cap.
+        /// </summary>
+        public static bool CanCreateNonHqWorldSite(CivisWorldState world, SiteType siteType)
+        {
+            if (world == null || world.Sites == null)
+            {
+                return false;
+            }
+
+            // HQ/MainHQ sites carry save identity and are exempt from the non-HQ cap.
+            if (IsProtectedWorldSite(siteType))
+            {
+                return true;
+            }
+
+            return world.Sites.Count < MaxWorldSites;
+        }
+
+        /// <summary>
+        /// Shared Unity-free capacity check for callers that create a site before knowing its
+        /// concrete type. HQ creation is allowed past the cap; all other types obey the cap.
+        /// </summary>
+        public static bool CanCreateNonHqWorldSite(CivisWorldState world, uint siteId)
+        {
+            if (world == null || world.Sites == null)
+            {
+                return false;
+            }
+
+            SiteType siteType = world.Sites.TryGetValue(siteId, out BaseSiteState site)
+                ? site.Type
+                : SiteType.AuxBase;
+            return CanCreateNonHqWorldSite(world, siteType);
+        }
+
+        /// <summary>
+        /// Removes world sites beyond the save-format cap, newest non-HQ first. Returns the
+        /// IDs actually removed so callers can prune their own site-ID tracking sets. If every
+        /// excess site is HQ-protected, the world is left unchanged instead of throwing.
+        /// </summary>
+        public static HashSet<uint> CompactWorldSites(CivisWorldState world)
+        {
+            var removed = new HashSet<uint>();
+            if (world == null || world.Sites == null || world.Sites.Count <= MaxWorldSites)
+            {
+                return removed;
+            }
+
+            var protectedIds = new HashSet<uint>();
+            if (world.Polities != null)
+            {
+                foreach (PolityState polity in world.Polities.Values)
+                {
+                    if (polity != null && polity.HqSiteId != 0u)
+                    {
+                        protectedIds.Add(polity.HqSiteId);
+                    }
+                }
+            }
+
+            var removable = new List<uint>();
+            foreach (KeyValuePair<uint, BaseSiteState> kv in world.Sites)
+            {
+                if (!protectedIds.Contains(kv.Key)
+                    && (kv.Value == null || !IsProtectedWorldSite(kv.Value.Type)))
+                {
+                    removable.Add(kv.Key);
+                }
+            }
+
+            // Every excess site is an HQ identity. Skip rather than throw so a protected-only
+            // world still ticks and the diagnostic is visible in the tick summary/log.
+            if (removable.Count == 0)
+            {
+                return removed;
+            }
+
+            removable.Sort((a, b) => b.CompareTo(a));
+            int toRemove = world.Sites.Count - MaxWorldSites;
+            int skippedByProtection = Math.Min(toRemove, removable.Count < toRemove ? toRemove - removable.Count : 0);
+            for (int i = 0; i < removable.Count && toRemove > 0; i++, toRemove--)
+            {
+                if (world.Sites.Remove(removable[i]))
+                {
+                    removed.Add(removable[i]);
+                }
+            }
+
+            if (skippedByProtection > 0)
+            {
+                Console.Error.WriteLine(
+                    "PolityDevelopmentEngine: world site cap " + MaxWorldSites
+                    + " exceeded; " + skippedByProtection + " protected HQ site(s) retained.");
+            }
+
+            return removed;
+        }
+
+        /// <summary>
+        /// Prunes a tracked site-ID set after world-site compaction. Null-tolerant and
+        /// idempotent so callers can wire it to every persisted site reference.
+        /// </summary>
+        public static void PruneRemovedSiteIds(ICollection<uint> siteIds, HashSet<uint> removedSiteIds)
+        {
+            if (siteIds == null || removedSiteIds == null || removedSiteIds.Count == 0)
+            {
+                return;
+            }
+
+            var survivors = new List<uint>(siteIds.Count);
+            foreach (uint id in siteIds)
+            {
+                if (!removedSiteIds.Contains(id))
+                {
+                    survivors.Add(id);
+                }
+            }
+
+            if (survivors.Count == siteIds.Count)
+            {
+                return;
+            }
+
+            siteIds.Clear();
+            for (int i = 0; i < survivors.Count; i++)
+            {
+                siteIds.Add(survivors[i]);
+            }
+        }
+
+        /// <summary>
+        /// Prunes every CoreAdapter-owned site-ID reference after compaction so no dangling
+        /// IDs survive in settlement states, road/convoy links, or unit home-site fields.
+        /// </summary>
+        public static void PruneCompactWorldSiteReferences(
+            CivisWorldState world,
+            IDictionary<uint, PolitySettlementState> states,
+            HashSet<uint> removedSiteIds)
+        {
+            if (removedSiteIds == null || removedSiteIds.Count == 0)
+            {
+                return;
+            }
+
+            if (states != null)
+            {
+                foreach (PolitySettlementState state in states.Values)
+                {
+                    if (state == null)
+                    {
+                        continue;
+                    }
+
+                    PruneRemovedSiteIds(state.BuiltSiteIds, removedSiteIds);
+                }
+            }
+
+            if (world == null)
+            {
+                return;
+            }
+
+            if (world.Units != null)
+            {
+                foreach (UnitGroupState unit in world.Units.Values)
+                {
+                    if (unit != null && removedSiteIds.Contains(unit.HomeSiteId))
+                    {
+                        unit.HomeSiteId = 0u;
+                    }
+                }
+            }
+
+            if (world.Routes != null && world.Routes.Edges != null)
+            {
+                var danglingEdges = new List<string>();
+                foreach (KeyValuePair<string, RouteEdge> edge in world.Routes.Edges)
+                {
+                    if (removedSiteIds.Contains(edge.Value.FromSiteId)
+                        || removedSiteIds.Contains(edge.Value.ToSiteId))
+                    {
+                        danglingEdges.Add(edge.Key);
+                    }
+                }
+
+                for (int i = 0; i < danglingEdges.Count; i++)
+                {
+                    world.Routes.Edges.Remove(danglingEdges[i]);
+                }
+            }
+        }
+
+        private static bool IsProtectedWorldSite(SiteType siteType)
+        {
+            return siteType == SiteType.MainHQ;
+        }
+
         public const long DailyIncomePerTileMinor = 4000L;
         public const long DailyIncomePerSiteMinor = 6000L;
         public const long RoadSpurCostMinor = 12000L;
@@ -464,7 +664,8 @@ namespace Civis.Metropolis.CoreAdapter
             // Compact loaded saves that already exceed the root-field budget. Remove the
             // newest non-HQ sites first so capitals, HQ identity and faction ownership stay
             // intact; this is idempotent and runs before any new AI expansion can add more.
-            CompactWorldSites(world);
+            HashSet<uint> removedSiteIds = CompactWorldSites(world);
+            PruneCompactWorldSiteReferences(world, states, removedSiteIds);
 
             for (int i = 0; i < polityIds.Count; i++)
             {
@@ -572,20 +773,20 @@ namespace Civis.Metropolis.CoreAdapter
                 }
 
                 // 5. Priority B: Frontier Site (Stage 3 -> 4 FOB or SupplyDepot on connected frontier tile)
+                SiteType outpostType = (!allowBorderContact || state.Personality == PolityPersonality.Mercantile)
+                    ? SiteType.SupplyDepot
+                    : SiteType.FOB;
+
                 if (!didAction
                     && state.DevelopmentStage == 3
                     && !state.HasArterialTarget
                     && siteCount < MaxSitesPerPolity
-                    && world.Sites.Count < MaxWorldSites
+                    && CanCreateNonHqWorldSite(world, outpostType)
                     && CanAffordWithReserve(world, polity, OutpostCostMinor)
                     && TryPickFrontierSiteTile(world, polity, state, allowBorderContact, isLandTile, out TileCoord frontierTile))
                 {
                     PostSpend(world, polity, OutpostCostMinor, "ai_stage4_frontier_outpost");
                     summary.TotalSpendPostedMinor = checked(summary.TotalSpendPostedMinor + OutpostCostMinor);
-
-                    SiteType outpostType = (!allowBorderContact || state.Personality == PolityPersonality.Mercantile)
-                        ? SiteType.SupplyDepot
-                        : SiteType.FOB;
 
                     BaseSiteState createdSite = CreateFrontierSite(world, grid, polity, frontierTile, outpostType);
                     summary.SitesBuilt++;
@@ -1398,43 +1599,6 @@ namespace Civis.Metropolis.CoreAdapter
 
             world.Sites[siteId] = site;
             return site;
-        }
-
-        /// <summary>
-        /// Drops excess non-HQ sites, newest first, until the world fits the save-field cap.
-        /// Every polity HQ is preserved even in a deliberately hostile test state.
-        /// </summary>
-        private static void CompactWorldSites(CivisWorldState world)
-        {
-            if (world == null || world.Sites == null || world.Sites.Count <= MaxWorldSites)
-            {
-                return;
-            }
-
-            var protectedIds = new HashSet<uint>();
-            foreach (PolityState polity in world.Polities.Values)
-            {
-                if (polity != null && polity.HqSiteId != 0u)
-                {
-                    protectedIds.Add(polity.HqSiteId);
-                }
-            }
-
-            var removable = new List<uint>();
-            foreach (KeyValuePair<uint, BaseSiteState> kv in world.Sites)
-            {
-                if (!protectedIds.Contains(kv.Key))
-                {
-                    removable.Add(kv.Key);
-                }
-            }
-
-            removable.Sort((a, b) => b.CompareTo(a));
-            int toRemove = world.Sites.Count - MaxWorldSites;
-            for (int i = 0; i < removable.Count && toRemove > 0; i++, toRemove--)
-            {
-                world.Sites.Remove(removable[i]);
-            }
         }
 
         private static int EvaluateInterAiDiplomacy(

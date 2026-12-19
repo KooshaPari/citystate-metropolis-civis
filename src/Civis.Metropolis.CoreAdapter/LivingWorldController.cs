@@ -574,6 +574,13 @@ namespace Civis.Metropolis.CoreAdapter
             ValidatePolityExists(polityId, nameof(polityId));
             ValidateTileInBounds(tile);
 
+            if (!PolityDevelopmentEngine.CanCreateNonHqWorldSite(World, siteType))
+            {
+                throw new InvalidOperationException(
+                    "Cannot spawn " + siteType + ": world site cap "
+                    + PolityDevelopmentEngine.MaxWorldSites + " reached.");
+            }
+
             // Keep tile ownership exclusive to the site's owning polity
             RemoveTileFromOtherPolities(tile, polityId);
 
