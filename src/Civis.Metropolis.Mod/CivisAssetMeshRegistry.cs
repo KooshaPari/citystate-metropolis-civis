@@ -57,6 +57,7 @@ namespace Civis.Metropolis.Mod
             new Dictionary<string, Material>(StringComparer.OrdinalIgnoreCase);
         private readonly List<Material> _ownedMaterials = new List<Material>();
         private readonly List<string> _fallbacks = new List<string>();
+        private readonly HashSet<string> _loggedTemplateColorBindings = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private bool _disposed;
         private int _refs;
 
@@ -376,12 +377,13 @@ namespace Civis.Metropolis.Mod
             // _NormalMap / _MaskMap properties, so its clones silently drop all 51 maps.
             // Props0 is the real HDRP/Lit material; Shader.Find is the last resort.
             Material template = Assets._ != null ? Assets._.Props0 : null;
+            string templateName = "CivisCleanRoom_HdrpLitTemplate";
             if (template == null)
             {
                 Shader litShader = Shader.Find("HDRP/Lit");
                 if (litShader != null)
                 {
-                    template = new Material(litShader) { name = "CivisCleanRoom_HdrpLitTemplate" };
+                    template = new Material(litShader) { name = templateName };
                     _ownedMaterials.Add(template);
                 }
             }
@@ -391,6 +393,8 @@ namespace Civis.Metropolis.Mod
                 _mod.LogWarning(LogPrefix + "Clean-room HDRP/Lit material template unavailable; per-asset PBR materials skipped.");
                 return;
             }
+
+            LogTemplateColorBindingOnce(template, "Assets._.Props0/HDRP/Lit");
 
             PlayerMaterial = CreateMaterial(template, "CivisCleanRoom_Player", null, new Color(0.72f, 0.82f, 0.68f, 1f));
             AiMaterial = CreateMaterial(template, "CivisCleanRoom_AI", null, new Color(0.88f, 0.48f, 0.42f, 1f));
@@ -432,6 +436,10 @@ namespace Civis.Metropolis.Mod
         {
             Material mat = new Material(template) { name = name, enableInstancing = true };
 
+            // construction uses legacy _Tint; Props0/HDRP uses _BaseColor; legacy shaders fall
+            // back to _Color. Binding diagnostics are emitted once per distinct template only.
+            LogTemplateColorBindingOnce(mat, "cloned:" + template.name);
+
             // Game templates may be Better Lit/Lit, whose albedo property is _AlbedoMap.
             // HDRP/Lit uses _BaseColorMap; support both so 51/51 is real, not a counter trick.
             Texture2D albedo = assetName == null ? null : GetTexture(assetName, "albedo");
@@ -450,10 +458,8 @@ namespace Civis.Metropolis.Mod
             SetKeyword(mat, "_MASKMAP", mask != null);
 
             // Older cloned templates may expose the construction shader's _Tint property.
-            if (mat.HasProperty("_Tint"))
-            {
-                mat.SetColor("_Tint", tint);
-            }
+            SetColor(mat, "_Tint", tint);
+            SetColor(mat, "_Color", tint);
 
             _ownedMaterials.Add(mat);
             return mat;
@@ -475,6 +481,26 @@ namespace Civis.Metropolis.Mod
             {
                 mat.SetColor(property, color);
             }
+        }
+
+        private void LogTemplateColorBindingOnce(Material template, string label)
+        {
+            if (template == null || string.IsNullOrEmpty(label))
+            {
+                return;
+            }
+
+            if (!_loggedTemplateColorBindings.Add(template.name ?? label))
+            {
+                return;
+            }
+
+            var bound = new List<string>();
+            if (template.HasProperty("_BaseColor")) bound.Add("_BaseColor");
+            if (template.HasProperty("_Tint")) bound.Add("_Tint");
+            if (template.HasProperty("_Color")) bound.Add("_Color");
+            _mod.Log(LogPrefix + "Shader tint binding template '" + template.name + "' (" + label + "): "
+                + (bound.Count > 0 ? string.Join(", ", bound) : "none of _BaseColor/_Tint/_Color"));
         }
 
         private static void SetKeyword(Material mat, string keyword, bool enabled)

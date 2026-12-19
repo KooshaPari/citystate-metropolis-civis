@@ -18,6 +18,8 @@ namespace Civis.Metropolis.Tests
             run("M15_PolityDevelopmentEngine_StarterCampsDailyGrowthAndCaps", () => TestPolityDevelopmentEngine(repoRoot));
             run("M15_PolityDevelopmentEngine_ObeysAiAutonomyDisabled", () => TestPolityDevelopmentAiDisabled(repoRoot));
             run("M15_PolityDevelopmentEngine_CompactsLeakedSitesBelowSaveCapacity", () => TestWorldSiteCapCompaction(repoRoot));
+            run("M15_PolityDevelopmentEngine_CompactionPrunesBuiltSiteIds", () => TestWorldSiteCapCompactionPrunesBuiltSiteIds(repoRoot));
+            run("M15_PolityDevelopmentEngine_SharedWorldSiteCapHelper", TestSharedWorldSiteCapHelper);
             run("M15_MapModesAndDescribeTileAt_AllModesAndHoverStrings", () => TestMapModesAndDescribeTileAt(repoRoot));
             run("M15_SaveCodec_RoundTripSettlementStates_PreventsDuplicateCamps_AndM1Compat", () => TestSaveCodecM15RoundTripAndCompat(repoRoot));
             run("M15_DefectInjection_TerritoryGateAndSettlementCaps", () => TestDefectInjectionM15(repoRoot));
@@ -377,6 +379,93 @@ namespace Civis.Metropolis.Tests
             Assert(ctrl.World.Sites.Count < 20000u + PolityDevelopmentEngine.MaxWorldSites + 80u,
                 "Compaction must actually delete leaked sites, not merely relabel them");
             ctrl.World.AssertAllInvariants();
+        }
+
+        private static void TestWorldSiteCapCompactionPrunesBuiltSiteIds(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 809UL, cityId: "site-cap-prune");
+            ctrl.DrainPendingBuildOrders();
+
+            uint aiPolity = 0u;
+            uint aiHq = 0u;
+            foreach (PolityState p in ctrl.World.Polities.Values)
+            {
+                if (p.PolityId != LivingWorldController.PlayerPolityId)
+                {
+                    aiPolity = p.PolityId;
+                    aiHq = p.HqSiteId;
+                    break;
+                }
+            }
+            Assert(aiPolity != 0u && aiHq != 0u, "Expected an AI polity with an HQ for BuiltSiteIds pruning");
+
+            const uint newestLeakedSite = 21000u + PolityDevelopmentEngine.MaxWorldSites + 39u;
+            PolitySettlementState state = PolityDevelopmentEngine.EnsureState(
+                (Dictionary<uint, PolitySettlementState>)ctrl.SettlementStates,
+                ctrl.World.Polities[aiPolity]);
+            state.MarkSiteBuilt(aiHq);
+            state.MarkSiteBuilt(21001u);
+            state.MarkSiteBuilt(newestLeakedSite);
+
+            for (uint id = 21000u; id < 21000u + PolityDevelopmentEngine.MaxWorldSites + 40u; id++)
+            {
+                ctrl.World.Sites[id] = new BaseSiteState
+                {
+                    SiteId = id,
+                    Name = "Prune-test site #" + id,
+                    Type = SiteType.FOB,
+                    OwnerPolityId = aiPolity,
+                    Tile = new TileCoord((int)(id % 16u), (int)((id / 16u) % 16u)),
+                    SupplyLevelBp = 0
+                };
+            }
+
+            ctrl.AdvanceDay();
+
+            Assert(ctrl.World.Sites.Count <= PolityDevelopmentEngine.MaxWorldSites,
+                "Compaction must cap the world before BuiltSiteIds pruning");
+            Assert(ctrl.World.Sites.ContainsKey(aiHq), "Compaction must preserve the polity HQ");
+            Assert(!ctrl.World.Sites.ContainsKey(newestLeakedSite), "Newest leaked site must be removed");
+            Assert(state.HasBuiltSite(aiHq), "Compaction must keep valid HQ BuiltSiteIds references");
+            Assert(!state.HasBuiltSite(newestLeakedSite), "Compaction must prune removed site IDs from BuiltSiteIds");
+            ctrl.World.AssertAllInvariants();
+        }
+
+        private static void TestSharedWorldSiteCapHelper()
+        {
+            var world = new CivisWorldState();
+            world.Sites.Clear();
+
+            Assert(PolityDevelopmentEngine.CanCreateNonHqWorldSite(world, SiteType.FOB),
+                "Empty world must allow a non-HQ site");
+            Assert(PolityDevelopmentEngine.CanCreateNonHqWorldSite(world, SiteType.MainHQ),
+                "HQ sites are protected from the non-HQ cap helper");
+
+            for (uint id = 30000u; id < 30000u + PolityDevelopmentEngine.MaxWorldSites; id++)
+            {
+                world.Sites[id] = new BaseSiteState
+                {
+                    SiteId = id,
+                    Name = "Cap helper site #" + id,
+                    Type = SiteType.FOB,
+                    OwnerPolityId = 2u,
+                    Tile = new TileCoord((int)(id % 16u), (int)((id / 16u) % 16u)),
+                    SupplyLevelBp = 0
+                };
+            }
+
+            Assert(!PolityDevelopmentEngine.CanCreateNonHqWorldSite(world, SiteType.FOB),
+                "World at MaxWorldSites must deny another FOB");
+            Assert(!PolityDevelopmentEngine.CanCreateNonHqWorldSite(world, SiteType.SupplyDepot),
+                "World at MaxWorldSites must deny another SupplyDepot");
+            Assert(PolityDevelopmentEngine.CanCreateNonHqWorldSite(world, SiteType.MainHQ),
+                "HQ creation remains allowed at the non-HQ cap");
+
+            HashSet<uint> removed = PolityDevelopmentEngine.CompactWorldSites(world);
+            Assert(removed.Count == 0 && world.Sites.Count == PolityDevelopmentEngine.MaxWorldSites,
+                "Compacting an already-capped world must not remove sites");
         }
 
         private static void TestMapModesAndDescribeTileAt(string repoRoot)
