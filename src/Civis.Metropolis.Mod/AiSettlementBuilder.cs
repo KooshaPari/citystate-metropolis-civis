@@ -22,6 +22,8 @@ namespace Civis.Metropolis.Mod
         private const float MaxCampSlopeDeltaMeters = 8.5f;
         private const float BuildingCellSizeMeters = 6f;
 
+        private static readonly float[] RoadSampleTs = { 0f, 0.25f, 0.5f, 0.75f, 1f };
+
         private static readonly string[] LandmarkKeywords =
         {
             "tent", "gazebo", "kiosk", "stall", "shed", "monument", "pavilion",
@@ -733,6 +735,8 @@ namespace Civis.Metropolis.Mod
             var builtPropNames = new List<string>();
             var touchedJunctions = new HashSet<int>();
 
+            bool previousGate = TerritoryBuildGateShim.BypassTerritoryGate;
+            bool previousAiCommit = IsAiCommitting;
             TerritoryBuildGateShim.BypassTerritoryGate = true;
             IsAiCommitting = true;
             try
@@ -946,8 +950,8 @@ namespace Civis.Metropolis.Mod
             }
             finally
             {
-                IsAiCommitting = false;
-                TerritoryBuildGateShim.BypassTerritoryGate = false;
+                IsAiCommitting = previousAiCommit;
+                TerritoryBuildGateShim.BypassTerritoryGate = previousGate;
             }
         }
 
@@ -1066,41 +1070,64 @@ namespace Civis.Metropolis.Mod
         {
             Vector3 moveX = rot * Vector3.right * cellSizeMeters;
             Vector3 moveZ = rot * Vector3.forward * cellSizeMeters;
-            var probes = new List<Vector3>(9)
+            Vector3 spanX = moveX * (cols - 1);
+            Vector3 spanZ = moveZ * (rows - 1);
+            var probes = new List<Vector3>(25);
+            // Full perimeter: both X edges and both Z edges at 0/25/50/75/100%.
+            for (int s = 0; s < RoadSampleTs.Length; s++)
             {
-                origin,
-                origin + moveX * ((cols - 1) * 0.5f) + moveZ * ((rows - 1) * 0.5f),
-                origin + moveX * (cols - 1),
-                origin + moveZ * (rows - 1),
-                origin + moveX * (cols - 1) + moveZ * (rows - 1),
-                origin + moveX * ((cols - 1) * 0.5f),
-                origin + moveX * (cols - 1) + moveZ * ((rows - 1) * 0.5f),
-                origin + moveX * ((cols - 1) * 0.5f) + moveZ * (rows - 1),
-                origin + moveZ * ((rows - 1) * 0.5f)
-            };
+                probes.Add(origin + spanX * RoadSampleTs[s]);
+                probes.Add(origin + spanX * RoadSampleTs[s] + spanZ);
+                if (s > 0 && s < RoadSampleTs.Length - 1)
+                {
+                    probes.Add(origin + spanZ * RoadSampleTs[s]);
+                    probes.Add(origin + spanX + spanZ * RoadSampleTs[s]);
+                }
+            }
+            // Interior grid so a road crossing a large footprint is caught too.
+            for (int ix = 1; ix < RoadSampleTs.Length - 1; ix++)
+            {
+                for (int iz = 1; iz < RoadSampleTs.Length - 1; iz++)
+                {
+                    probes.Add(origin + spanX * RoadSampleTs[ix] + spanZ * RoadSampleTs[iz]);
+                }
+            }
 
+            for (int i = 0; i < probes.Count; i++)
+            {
+                if (IsNearRoad(probes[i], cellSizeMeters))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool IsNearRoad(Vector3 center, float clearanceMeters)
+        {
             try
             {
-                for (int i = 0; i < probes.Count; i++)
+                if (SGModEdit.RoadAt(center) >= 0)
                 {
-                    if (SGModEdit.RoadAt(probes[i]) >= 0)
+                    return true;
+                }
+
+                for (int r = 0; r < SGModEdit.RoadSlots; r++)
+                {
+                    if (!SGModEdit.TryGetRoad(r, out SGModEdit.Road road))
                     {
-                        return false;
+                        continue;
                     }
 
-                    for (int r = 0; r < SGModEdit.RoadSlots; r++)
+                    float width = road.width > 0f ? road.width : 12f;
+                    float limit = clearanceMeters + width * 0.5f;
+                    for (int s = 0; s < RoadSampleTs.Length; s++)
                     {
-                        if (!SGModEdit.TryGetRoad(r, out SGModEdit.Road road))
+                        Vector3 sample = SGModEdit.PointOn(road, RoadSampleTs[s]);
+                        if (Vector2.Distance(new Vector2(center.x, center.z), new Vector2(sample.x, sample.z)) <= limit)
                         {
-                            continue;
-                        }
-
-                        Vector3 mid = SGModEdit.PointOn(road, 0.5f);
-                        float width = road.width > 0f ? road.width : 12f;
-                        float clearance = cellSizeMeters + width * 0.5f;
-                        if (Vector2.Distance(new Vector2(probes[i].x, probes[i].z), new Vector2(mid.x, mid.z)) <= clearance)
-                        {
-                            return false;
+                            return true;
                         }
                     }
                 }
@@ -1108,9 +1135,10 @@ namespace Civis.Metropolis.Mod
             catch
             {
                 // RoadManager lookup unavailable: fall through to allow the build.
+                return false;
             }
 
-            return true;
+            return false;
         }
 
         private static void ResolveEstateAndService(

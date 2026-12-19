@@ -33,6 +33,7 @@ TEST_SUITES: List[Tuple[str, str]] = [
     ("PatrolsTests", "tests/Civis.Metropolis.PatrolsTests/Civis.Metropolis.PatrolsTests.csproj"),
     ("ArsenalTests", "tests/Civis.Metropolis.ArsenalTests/Civis.Metropolis.ArsenalTests.csproj"),
     ("SoakHarness", "tests/Civis.Metropolis.SoakHarness/Civis.Metropolis.SoakHarness.csproj"),
+    ("ThemePackTests", "tests/Civis.Metropolis.ThemePackTests/Civis.Metropolis.ThemePackTests.csproj"),
 ]
 
 REQUIRED_BRIDGE_FILES = (

@@ -103,6 +103,15 @@ namespace Civis.Metropolis.CoreAdapter.Warfare
             long numerator = checked((long)fullCost * deltaHpBp + (MaxStructuralHpBp - 1));
             return (int)(numerator / MaxStructuralHpBp);
         }
+
+        /// <summary>
+        /// Restores a saved structural HP value without consuming repair resources or
+        /// emitting collapse events. Used only by save/reload rehydration.
+        /// </summary>
+        public void RestoreStructuralHpBpForPersistence(int hpBp)
+        {
+            StructuralHpBp = ContractMath.Clamp(hpBp, 0, MaxStructuralHpBp);
+        }
     }
 
     /// <summary>

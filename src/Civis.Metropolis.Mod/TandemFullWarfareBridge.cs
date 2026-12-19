@@ -32,6 +32,7 @@ namespace Civis.Metropolis.Mod
         private readonly FireSupportEngine _fireSupport = new FireSupportEngine();
         private readonly DelegatoryBotCoordinator _bots;
         private UnitSpamProductionEngine _production;
+        private ArsenalCatalog _arsenal;
 
         // Pre-allocated zero-GC render buckets.
         private readonly PatrolRenderTransform[] _transforms = new PatrolRenderTransform[MaxInstancedBucket];
@@ -95,6 +96,7 @@ namespace Civis.Metropolis.Mod
 
             StructureCount = structures.Structures.Count;
             ArsenalUnitCount = arsenal.Units.Count;
+            _arsenal = arsenal;
             _bots = new DelegatoryBotCoordinator(structures);
             _production = new UnitSpamProductionEngine(arsenal);
 
@@ -167,17 +169,96 @@ namespace Civis.Metropolis.Mod
                 return;
             }
 
-            if (_production != null)
-            {
-                SyncProductionStocks();
-                IReadOnlyList<ProducedBatchEvent> produced = _production.AdvanceDay(_playerPolityKey, _controller.DayCount);
-                SpawnProducedBatches(produced);
-            }
-
+            AdvanceAllProduction();
             CollectTollRevenue();
             EvaluateDelegation();
             _iads.StepTick();
             _fireSupport.StepTick(_controller.DayCount);
+        }
+
+        /// <summary>
+        /// Captures live border checkpoint state so a save reload does not reset
+        /// gate mode, integrity, or accumulated toll/vehicle counters.
+        /// </summary>
+        public List<PersistedBorderCheckpoint> SnapshotCheckpoints()
+        {
+            var result = new List<PersistedBorderCheckpoint>();
+            foreach (BorderCheckpoint cp in _tolls.Checkpoints.Values)
+            {
+                if (cp == null) continue;
+                result.Add(new PersistedBorderCheckpoint
+                {
+                    CheckpointId = cp.CheckpointId ?? string.Empty,
+                    OwnerPolityId = cp.OwnerPolityId,
+                    RoadSlotId = cp.RoadSlotId,
+                    TileX = cp.Tile.X,
+                    TileY = cp.Tile.Y,
+                    GateMode = (int)cp.GateMode,
+                    TollRateMinorPerVehicle = cp.TollRateMinorPerVehicle,
+                    HasGuardTowerSupport = cp.HasGuardTowerSupport,
+                    HasAntiTankObstacles = cp.HasAntiTankObstacles,
+                    IntegrityBp = cp.IntegrityBp,
+                    GuardTowerCount = cp.GuardTowerCount,
+                    PerimeterWallSegments = cp.PerimeterWallSegments,
+                    BunkerCount = cp.BunkerCount,
+                    DragonsTeethCount = cp.DragonsTeethCount,
+                    CumulativeTollRevenueMinor = cp.CumulativeTollRevenueMinor,
+                    CumulativeVehiclesPassed = cp.CumulativeVehiclesPassed,
+                    CumulativeVehiclesBlocked = cp.CumulativeVehiclesBlocked
+                });
+            }
+
+            result.Sort((a, b) => string.CompareOrdinal(a.CheckpointId, b.CheckpointId));
+            return result;
+        }
+
+        /// <summary>
+        /// Replaces freshly seeded checkpoints with the persisted checkpoint set.
+        /// </summary>
+        public void RestoreCheckpoints(List<PersistedBorderCheckpoint> savedCheckpoints)
+        {
+            if (savedCheckpoints == null || savedCheckpoints.Count == 0)
+            {
+                return;
+            }
+
+            _tolls.Clear();
+            foreach (PersistedBorderCheckpoint saved in savedCheckpoints)
+            {
+                if (saved == null || string.IsNullOrWhiteSpace(saved.CheckpointId) || saved.RoadSlotId < 0)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    _tolls.RegisterCheckpoint(new BorderCheckpoint
+                    {
+                        CheckpointId = saved.CheckpointId,
+                        OwnerPolityId = saved.OwnerPolityId,
+                        RoadSlotId = saved.RoadSlotId,
+                        Tile = new TileCoord(saved.TileX, saved.TileY),
+                        GateMode = Enum.IsDefined(typeof(BorderGateMode), saved.GateMode)
+                            ? (BorderGateMode)saved.GateMode
+                            : BorderGateMode.OpenToll,
+                        TollRateMinorPerVehicle = saved.TollRateMinorPerVehicle,
+                        HasGuardTowerSupport = saved.HasGuardTowerSupport,
+                        HasAntiTankObstacles = saved.HasAntiTankObstacles,
+                        IntegrityBp = saved.IntegrityBp,
+                        GuardTowerCount = saved.GuardTowerCount,
+                        PerimeterWallSegments = saved.PerimeterWallSegments,
+                        BunkerCount = saved.BunkerCount,
+                        DragonsTeethCount = saved.DragonsTeethCount,
+                        CumulativeTollRevenueMinor = saved.CumulativeTollRevenueMinor,
+                        CumulativeVehiclesPassed = saved.CumulativeVehiclesPassed,
+                        CumulativeVehiclesBlocked = saved.CumulativeVehiclesBlocked
+                    });
+                }
+                catch (Exception ex)
+                {
+                    _mod.LogWarning(LogPrefix + "Checkpoint restore skipped for " + saved.CheckpointId + ": " + ex.Message);
+                }
+            }
         }
 
         public void RenderFrame()
@@ -271,9 +352,11 @@ namespace Civis.Metropolis.Mod
                 int batch = string.Equals(resolved, "micro_fpv_kamikaze_drone", StringComparison.OrdinalIgnoreCase)
                     ? 4
                     : string.Equals(resolved, "rifle_squad", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
+                long hqX = GetPolityHqX(_controller, LivingWorldController.PlayerPolityId);
+                long hqZ = GetPolityHqZ(_controller, LivingWorldController.PlayerPolityId);
                 for (int i = 0; i < batch; i++)
                 {
-                    _production.EnqueueOrder(_playerPolityKey, resolved, 0, 0, repeat);
+                    _production.EnqueueOrder(_playerPolityKey, resolved, (int)hqX, (int)hqZ, repeat);
                 }
             }
             catch (Exception ex)
@@ -317,6 +400,7 @@ namespace Civis.Metropolis.Mod
 
             _disposed = true;
             _production = null;
+            _arsenal = null;
             _productionRoutes.Clear();
             _stockCreditBaseline.Clear();
             if (_assetRegistry != null)
@@ -352,24 +436,59 @@ namespace Civis.Metropolis.Mod
 
             foreach (uint polityId in controller.World.Polities.Keys)
             {
-                string key = polityId.ToString(CultureInfo.InvariantCulture);
-                if (polityId == LivingWorldController.PlayerPolityId)
-                {
-                    continue;
-                }
-
-                try
-                {
-                    _production.RegisterPolity(key, CreateProductionStock(key, polityId));
-                }
-                catch (Exception ex)
-                {
-                    _mod.LogWarning(LogPrefix + "Could not register production polity " + key + ": " + ex.Message);
-                }
+                RegisterProductionPolity(polityId);
             }
 
             // Register the player explicitly so quick-spam always has a stock ledger.
-            _production.RegisterPolity(_playerPolityKey, CreateProductionStock(_playerPolityKey, LivingWorldController.PlayerPolityId));
+            RegisterProductionPolity(LivingWorldController.PlayerPolityId);
+        }
+
+        private void RegisterProductionPolity(uint polityId)
+        {
+            if (_production == null || polityId == 0u)
+            {
+                return;
+            }
+
+            string key = GetProductionKey(polityId);
+            try
+            {
+                _production.RegisterPolity(key, CreateProductionStock(key, polityId));
+            }
+            catch (Exception ex)
+            {
+                _mod.LogWarning(LogPrefix + "Could not register production polity " + key + ": " + ex.Message);
+            }
+        }
+
+        private string GetProductionKey(uint polityId)
+        {
+            return polityId == LivingWorldController.PlayerPolityId
+                ? _playerPolityKey
+                : polityId.ToString(CultureInfo.InvariantCulture);
+        }
+
+        private void AdvanceAllProduction()
+        {
+            if (_production == null || _controller == null || _controller.World == null || _controller.World.Polities == null)
+            {
+                return;
+            }
+
+            SyncProductionStocks();
+            foreach (uint polityId in _controller.World.Polities.Keys)
+            {
+                string key = GetProductionKey(polityId);
+                try
+                {
+                    IReadOnlyList<ProducedBatchEvent> produced = _production.AdvanceDay(key, _controller.DayCount);
+                    SpawnProducedBatches(produced);
+                }
+                catch (Exception ex)
+                {
+                    _mod.LogWarning(LogPrefix + "AI production advance failed for " + key + ": " + ex.Message);
+                }
+            }
         }
 
         /// <summary>
@@ -426,7 +545,16 @@ namespace Civis.Metropolis.Mod
                 long[] baseline;
                 if (!_stockCreditBaseline.TryGetValue(key, out baseline))
                 {
-                    continue;
+                    // Player stocks are keyed by the player constant, not the numeric id.
+                    if (polityId == LivingWorldController.PlayerPolityId
+                        && _stockCreditBaseline.TryGetValue(_playerPolityKey, out baseline))
+                    {
+                        key = _playerPolityKey;
+                    }
+                    else
+                    {
+                        continue;
+                    }
                 }
 
                 long money;
@@ -466,7 +594,7 @@ namespace Civis.Metropolis.Mod
         }
 
         /// <summary>
-        /// Turns completed production batches into live patrol entities at their rally points.
+        /// Turns completed production batches into live patrol entities anchored at the real HQ site.
         /// Stationary defenses have no mobile patrol representation and are counted as batches only.
         /// </summary>
         private void SpawnProducedBatches(IReadOnlyList<ProducedBatchEvent> batches)
@@ -488,30 +616,185 @@ namespace Civis.Metropolis.Mod
                 }
 
                 PatrolEntityKind kind;
-                if (!TryMapBatchToPatrol(batch.Domain, out kind))
+                if (!TryMapBatchToPatrol(batch, out kind))
                 {
                     continue;
                 }
 
-                int routeId = EnsureProductionRoute(polityId, batch.Domain, batch.RallyPointX, batch.RallyPointY);
+                long hqX = GetPolityHqX(_controller, polityId);
+                long hqZ = GetPolityHqZ(_controller, polityId);
+                int routeId = EnsureProductionRoute(polityId, batch.Domain, hqX, hqZ);
                 if (routeId < 0)
                 {
                     continue;
                 }
 
-                try
+                ArsenalUnitDefinition unit = ResolveArsenalUnit(batch.UnitId);
+                int spawned = 0;
+                for (int n = 0; n < Math.Max(0, batch.QuantityProduced); n++)
                 {
-                    _patrols.SpawnPatrol(polityId, kind, routeId, PatrolOperationalMode.Peace);
-                    TotalProducedUnitsSpawned += Math.Max(0, batch.QuantityProduced);
+                    try
+                    {
+                        _patrols.SpawnPatrol(polityId, kind, routeId, PatrolOperationalMode.Peace);
+                        spawned++;
+                    }
+                    catch (Exception ex)
+                    {
+                        _mod.LogWarning(LogPrefix + "Production spawn skipped for " + batch.UnitId + ": " + ex.Message);
+                        break;
+                    }
                 }
-                catch (Exception ex)
+
+                TotalProducedUnitsSpawned += spawned;
+                if (spawned > 0)
                 {
-                    _mod.LogWarning(LogPrefix + "Production spawn skipped for " + batch.UnitId + ": " + ex.Message);
+                    ReconcileProductionCosts(batch, unit, spawned);
                 }
             }
         }
 
-        private static bool TryMapBatchToPatrol(ArsenalDomain domain, out PatrolEntityKind kind)
+        private ArsenalUnitDefinition ResolveArsenalUnit(string unitId)
+        {
+            if (_arsenal == null || string.IsNullOrWhiteSpace(unitId))
+            {
+                return null;
+            }
+
+            try
+            {
+                return _arsenal.GetById(unitId);
+            }
+            catch (Exception ex)
+            {
+                _mod.LogWarning(LogPrefix + "Arsenal unit lookup failed for " + unitId + ": " + ex.Message);
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Posts the mirrored arsenal debit into the authoritative double-entry ledger and FIFO
+        /// inventory. The mirrored stock has already paid for the batch; this records that real
+        /// cost exactly once per spawned unit and keeps polity cash coherent.
+        /// </summary>
+        private void ReconcileProductionCosts(ProducedBatchEvent batch, ArsenalUnitDefinition unit, int spawned)
+        {
+            if (_controller == null || _controller.World == null || _controller.World.Ledger == null
+                || _controller.World.Inventory == null || unit == null || batch == null || spawned <= 0)
+            {
+                return;
+            }
+
+            uint polityId;
+            if (!uint.TryParse(batch.PolityId, NumberStyles.None, CultureInfo.InvariantCulture, out polityId)
+                || polityId == 0u
+                || !_controller.World.Polities.TryGetValue(polityId, out PolityState polity))
+            {
+                return;
+            }
+
+            try
+            {
+                string ownerKey = "polity:" + polityId.ToString(CultureInfo.InvariantCulture);
+                string siteKey = "site:" + polity.HqSiteId.ToString(CultureInfo.InvariantCulture);
+                long cashCost = checked(unit.MoneyCostMinor * spawned);
+                if (cashCost > 0L)
+                {
+                    _controller.World.Ledger.Post(ownerKey, "expense", "cash", cashCost,
+                        "arsenal_production_cash:" + unit.Id, batch.Day);
+                }
+
+                PostStoreConsumption("construction_materials", checked(unit.SteelCost * spawned),
+                    ownerKey, siteKey, batch, unit.Id);
+                PostStoreConsumption("fuel", checked(unit.FuelCost * spawned),
+                    ownerKey, siteKey, batch, unit.Id);
+                PostStoreConsumption("munitions", checked(unit.MunitionsCost * spawned),
+                    ownerKey, siteKey, batch, unit.Id);
+                polity.TreasuryMinor = _controller.World.Ledger.Balance(ownerKey, "cash");
+            }
+            catch (Exception ex)
+            {
+                _mod.LogWarning(LogPrefix + "Production cost reconciliation skipped for " + unit.Id + ": " + ex.Message);
+            }
+        }
+
+        private void PostStoreConsumption(
+            string resourceId,
+            int quantity,
+            string ownerKey,
+            string siteKey,
+            ProducedBatchEvent batch,
+            string unitId)
+        {
+            if (quantity <= 0)
+            {
+                return;
+            }
+
+            CivisConsumeResult consumed = _controller.World.Inventory.Consume(resourceId, quantity, ownerKey, siteKey);
+            if (consumed.CostMinor > 0L)
+            {
+                _controller.World.Ledger.Post(ownerKey, "expense", "inventory", consumed.CostMinor,
+                    "arsenal_production_materials:" + unitId, batch.Day);
+            }
+        }
+
+        private static bool TryMapBatchToPatrol(ProducedBatchEvent batch, out PatrolEntityKind kind)
+        {
+            if (batch != null && TryMapUnitToPatrol(batch.UnitId, out kind))
+            {
+                return true;
+            }
+
+            return TryMapDomainToPatrol(batch != null ? batch.Domain : ArsenalDomain.Land, out kind);
+        }
+
+        private static bool TryMapUnitToPatrol(string unitId, out PatrolEntityKind kind)
+        {
+            switch ((unitId ?? string.Empty).ToLowerInvariant())
+            {
+                case "main_battle_tank":
+                case "mbt":
+                    kind = PatrolEntityKind.Mbt;
+                    return true;
+                case "ifv":
+                case "civis_ifv":
+                    kind = PatrolEntityKind.Ifv;
+                    return true;
+                case "spg_howitzer_155mm":
+                case "self_propelled_artillery":
+                case "artillery":
+                    kind = PatrolEntityKind.Mbt;
+                    return true;
+                case "sam_battery":
+                case "sam":
+                    // PatrolEntityKind has no SAM value; use Mrap as the surface-to-air carrier.
+                    kind = PatrolEntityKind.Mrap;
+                    return true;
+                case "micro_fpv_kamikaze_drone":
+                case "fpv_drone":
+                case "recon_uav":
+                case "strike_uav":
+                    // FPV and UAV catalog units share the only available drone patrol kind.
+                    kind = PatrolEntityKind.ReconUav;
+                    return true;
+                case "attack_helicopter":
+                case "helo":
+                    kind = PatrolEntityKind.AttackHelicopter;
+                    return true;
+                case "jet":
+                case "cap_fighter":
+                    kind = PatrolEntityKind.CapFighter;
+                    return true;
+                case "patrol_boat":
+                    kind = PatrolEntityKind.PatrolBoat;
+                    return true;
+                default:
+                    kind = PatrolEntityKind.InfantryFireteam;
+                    return false;
+            }
+        }
+
+        private static bool TryMapDomainToPatrol(ArsenalDomain domain, out PatrolEntityKind kind)
         {
             switch (domain)
             {
@@ -531,7 +814,7 @@ namespace Civis.Metropolis.Mod
             }
         }
 
-        private int EnsureProductionRoute(uint polityId, ArsenalDomain domain, int rallyPointX, int rallyPointY)
+        private int EnsureProductionRoute(uint polityId, ArsenalDomain domain, long xCm, long zCm)
         {
             string routeKey = polityId.ToString(CultureInfo.InvariantCulture) + ":" + ((int)domain).ToString(CultureInfo.InvariantCulture);
             int existing;
@@ -540,8 +823,6 @@ namespace Civis.Metropolis.Mod
                 return existing;
             }
 
-            long xCm = rallyPointX;
-            long zCm = rallyPointY;
             int routeId = -1;
             switch (domain)
             {
@@ -551,7 +832,7 @@ namespace Civis.Metropolis.Mod
                         polityId,
                         new[]
                         {
-                            new PatrolWaypoint(xCm, 0L, zCm, PatrolAnchorKind.Barracks),
+                            new PatrolWaypoint(xCm, 0L, zCm, PatrolAnchorKind.CommandHq),
                             new PatrolWaypoint(xCm + CmPerTile * 8L, 0L, zCm, PatrolAnchorKind.PerimeterWall),
                             new PatrolWaypoint(xCm, 0L, zCm + CmPerTile * 8L, PatrolAnchorKind.SupplyDepot)
                         });
@@ -587,6 +868,47 @@ namespace Civis.Metropolis.Mod
             return routeId;
         }
 
+        private static TileCoord TileFromWorldMeters(float xMeters, float zMeters)
+        {
+            float tileSize = MapBoundsSnapshot.DefaultTileSizeMeters;
+            float span = SG.WORLD_SIZE > 0 ? SG.WORLD_SIZE : tileSize * 16f;
+            float half = span * 0.5f;
+            int x = Mathf.Clamp(Mathf.FloorToInt((xMeters + half) / tileSize), 0, 15);
+            int y = Mathf.Clamp(Mathf.FloorToInt((zMeters + half) / tileSize), 0, 15);
+            return new TileCoord(x, y);
+        }
+
+        private static long GetPolityHqX(LivingWorldController controller, uint polityId)
+        {
+            Vec3 center = GetPolityHqCenter(controller, polityId);
+            return (long)Math.Round(center.X * 1000.0);
+        }
+
+        private static long GetPolityHqZ(LivingWorldController controller, uint polityId)
+        {
+            Vec3 center = GetPolityHqCenter(controller, polityId);
+            return (long)Math.Round(center.Z * 1000.0);
+        }
+
+        /// <summary>
+        /// Resolves the real HQ site center for a polity. The fallback keeps legacy behavior
+        /// when the polity or its HQ site is not present in the world snapshot.
+        /// </summary>
+        private static Vec3 GetPolityHqCenter(LivingWorldController controller, uint polityId)
+        {
+            if (controller != null && controller.Grid != null && controller.World != null
+                && controller.World.Polities.TryGetValue(polityId, out PolityState state)
+                && state.HqSiteId != 0u
+                && controller.World.Sites.TryGetValue(state.HqSiteId, out BaseSiteState hq))
+            {
+                return controller.Grid.TileToWorldCenter(hq.Tile);
+            }
+
+            long fallbackX = (polityId % 8u) * CmPerTile * 16L;
+            long fallbackZ = (polityId / 8u) * CmPerTile * 16L;
+            return new Vec3((float)(fallbackX / 1000.0), 0f, (float)(fallbackZ / 1000.0));
+        }
+
         private void SeedAmbientPatrols(LivingWorldController controller)
         {
             if (controller.World == null || controller.World.Polities == null)
@@ -601,8 +923,8 @@ namespace Civis.Metropolis.Mod
                     continue;
                 }
 
-                long hqX = (polityId % 8u) * CmPerTile * 16L;
-                long hqZ = (polityId / 8u) * CmPerTile * 16L;
+                long hqX = GetPolityHqX(controller, polityId);
+                long hqZ = GetPolityHqZ(controller, polityId);
 
                 TryGroundRoute(polityId, PatrolEntityKind.InfantryFireteam, hqX, hqZ, 6L);
                 TryGroundRoute(polityId, PatrolEntityKind.Mrap, hqX + CmPerTile, hqZ, 8L);
@@ -693,6 +1015,13 @@ namespace Civis.Metropolis.Mod
                 return;
             }
 
+            int roadCount = Math.Min(SGModEdit.RoadSlots, SG.MAX_ROADS);
+            if (roadCount <= 0)
+            {
+                _mod.LogWarning(LogPrefix + "Checkpoint seed skipped: no roads exist to anchor border checkpoints.");
+                return;
+            }
+
             foreach (uint polityId in controller.World.Polities.Keys)
             {
                 if (polityId == 0u)
@@ -700,8 +1029,36 @@ namespace Civis.Metropolis.Mod
                     continue;
                 }
 
-                long xCm = (polityId % 8u) * CmPerTile * 16L;
-                long zCm = (polityId / 8u) * CmPerTile * 16L;
+                long xCm = GetPolityHqX(controller, polityId);
+                long zCm = GetPolityHqZ(controller, polityId);
+                int roadSlotId = -1;
+                long bestDistanceSq = long.MaxValue;
+                TileCoord checkpointTile = new TileCoord();
+                for (int r = 0; r < roadCount; r++)
+                {
+                    if (!SGModEdit.TryGetRoad(r, out SGModEdit.Road road))
+                    {
+                        continue;
+                    }
+
+                    Vector3 mid = SGModEdit.PointOn(road, 0.5f);
+                    long dx = (long)Math.Round(mid.x * 1000.0) - xCm;
+                    long dz = (long)Math.Round(mid.z * 1000.0) - zCm;
+                    long distanceSq = dx * dx + dz * dz;
+                    if (distanceSq < bestDistanceSq)
+                    {
+                        bestDistanceSq = distanceSq;
+                        roadSlotId = r;
+                        checkpointTile = TileFromWorldMeters(mid.x, mid.z);
+                    }
+                }
+
+                if (roadSlotId < 0)
+                {
+                    _mod.LogWarning(LogPrefix + "Checkpoint seed skipped for " + polityId +
+                        ": no usable road slot found among " + roadCount + " road slots.");
+                    continue;
+                }
 
                 try
                 {
@@ -709,8 +1066,8 @@ namespace Civis.Metropolis.Mod
                     {
                         CheckpointId = "fw-cp-" + polityId,
                         OwnerPolityId = polityId,
-                        RoadSlotId = -1,
-                        Tile = new TileCoord(),
+                        RoadSlotId = roadSlotId,
+                        Tile = checkpointTile,
                         GateMode = BorderGateMode.OpenToll,
                         TollRateMinorPerVehicle = 250L,
                         GuardTowerCount = 1,
@@ -761,48 +1118,143 @@ namespace Civis.Metropolis.Mod
 
         private void EvaluateDelegation()
         {
-            if (_controller.SandboxSettings == null || !_controller.SandboxSettings.AiAutonomyEnabled)
+            if (_controller == null || _controller.World == null || _controller.World.Polities == null
+                || _controller.SandboxSettings == null || !_controller.SandboxSettings.AiAutonomyEnabled)
             {
                 return;
             }
 
             GodSandboxSettings sandbox = _controller.SandboxSettings;
-            if (sandbox.Delegation == DelegationMask.Manual)
-            {
-                return;
-            }
+            DelegationProfile profile = DelegationProfile.Selective(
+                (sandbox.Delegation & DelegationMask.MayorBot) != 0,
+                (sandbox.Delegation & DelegationMask.PresidentBot) != 0,
+                (sandbox.Delegation & DelegationMask.GeneralBot) != 0,
+                MapDifficulty(sandbox.DifficultyTier));
 
             foreach (uint polityId in _controller.World.Polities.Keys)
             {
-                var snapshot = new DelegatedPolitySnapshot
-                {
-                    PolityId = polityId,
-                    IsPlayerPolity = polityId == LivingWorldController.PlayerPolityId,
-                    Tick = _controller.DayCount,
-                    TechTier = 1,
-                    TreasuryMinor = 0L,
-                    FoodStock = 0L,
-                    FuelStock = 0L,
-                    SteelPartsStock = 0L,
-                    MunitionsStock = 0L,
-                    PowerReserveStock = 0L,
-                    Population = 0
-                };
-
-                DelegationProfile profile = DelegationProfile.Selective(
-                    (sandbox.Delegation & DelegationMask.MayorBot) != 0,
-                    (sandbox.Delegation & DelegationMask.PresidentBot) != 0,
-                    (sandbox.Delegation & DelegationMask.GeneralBot) != 0,
-                    MapDifficulty(sandbox.DifficultyTier));
-
+                bool isPlayer = polityId == LivingWorldController.PlayerPolityId;
+                DelegationProfile effectiveProfile = isPlayer && sandbox.Delegation == DelegationMask.Manual
+                    ? DelegationProfile.Selective(false, false, false, MapDifficulty(sandbox.DifficultyTier))
+                    : profile;
                 try
                 {
-                    _bots.Evaluate(snapshot, profile);
+                    DelegatedPolitySnapshot snapshot = BuildPolityDelegationSnapshot(_controller, polityId);
+                    DelegatedCoordinationPlan plan = _bots.Evaluate(snapshot, effectiveProfile);
+                    ExecuteDelegationPlan(plan);
                 }
                 catch (Exception ex)
                 {
                     _mod.LogWarning(LogPrefix + "Delegation evaluation failed for " + polityId + ": " + ex.Message);
                 }
+            }
+        }
+
+        private DelegatedPolitySnapshot BuildPolityDelegationSnapshot(
+            LivingWorldController controller,
+            uint polityId)
+        {
+            var snapshot = new DelegatedPolitySnapshot
+            {
+                PolityId = polityId,
+                IsPlayerPolity = polityId == LivingWorldController.PlayerPolityId,
+                Tick = controller.DayCount,
+                TechTier = 1
+            };
+
+            if (controller.World == null
+                || !controller.World.Polities.TryGetValue(polityId, out PolityState polity))
+            {
+                return snapshot;
+            }
+
+            string ownerKey = "polity:" + polityId.ToString(CultureInfo.InvariantCulture);
+            snapshot.TreasuryMinor = Math.Max(0L, controller.World.Ledger.Balance(ownerKey, "cash"));
+            snapshot.Population = polity.OwnedTiles != null ? polity.OwnedTiles.Count : 0;
+            MaterialEconomyEngine engine = _econBridge != null ? _econBridge.Engine : null;
+            if (engine != null)
+            {
+                snapshot.FuelStock = Math.Max(0L, engine.GetPolityGoodTotal(polityId, MaterialGood.Fuel));
+                snapshot.SteelPartsStock = Math.Max(0L, engine.GetPolityGoodTotal(polityId, MaterialGood.SteelParts));
+                snapshot.MunitionsStock = Math.Max(0L, engine.GetPolityGoodTotal(polityId, MaterialGood.Munitions));
+                snapshot.FoodStock = Math.Max(0L, engine.GetPolityGoodTotal(polityId, MaterialGood.Food));
+            }
+            else
+            {
+                ReadEconomySnapshot(polityId, out long money, out int steel, out int fuelValue, out int munitions);
+                snapshot.TreasuryMinor = money;
+                snapshot.SteelPartsStock = steel;
+                snapshot.FuelStock = fuelValue;
+                snapshot.MunitionsStock = munitions;
+            }
+
+            if (controller.World.Sites.TryGetValue(polity.HqSiteId, out BaseSiteState hq))
+            {
+                snapshot.HqTile = hq.Tile;
+            }
+
+            foreach (BorderCheckpoint checkpoint in _tolls.Checkpoints.Values)
+            {
+                if (checkpoint.OwnerPolityId == polityId)
+                {
+                    snapshot.Checkpoints.Add(checkpoint);
+                }
+            }
+
+            foreach (KeyValuePair<uint, PolityState> rival in controller.World.Polities)
+            {
+                if (rival.Key != polityId && rival.Key != 0u)
+                {
+                    snapshot.Rivals.Add(new DelegatedRivalSnapshot { RivalPolityId = rival.Key });
+                }
+            }
+
+            return snapshot;
+        }
+
+        private void ExecuteDelegationPlan(DelegatedCoordinationPlan plan)
+        {
+            if (plan == null || _production == null || plan.GeneralDirectives == null)
+            {
+                return;
+            }
+
+            string key = GetProductionKey(plan.PolityId);
+            long hqX = GetPolityHqX(_controller, plan.PolityId);
+            long hqZ = GetPolityHqZ(_controller, plan.PolityId);
+            int queued = 0;
+            for (int i = 0; i < plan.GeneralDirectives.Count; i++)
+            {
+                GeneralDirective directive = plan.GeneralDirectives[i];
+                if (directive == null || directive.Kind != GeneralDirectiveKind.AllocateTaskForce
+                    || string.IsNullOrWhiteSpace(directive.StructureId)
+                    || directive.TaskForceUnitsAssigned <= 0)
+                {
+                    continue;
+                }
+
+                int count = Math.Min(directive.TaskForceUnitsAssigned, 8);
+                for (int n = 0; n < count; n++)
+                {
+                    try
+                    {
+                        _production.EnqueueOrder(key, directive.StructureId, (int)hqX, (int)hqZ, false);
+                        queued++;
+                    }
+                    catch (Exception ex)
+                    {
+                        _mod.LogWarning(LogPrefix + "Delegation production order skipped for "
+                            + directive.StructureId + ": " + ex.Message);
+                        break;
+                    }
+                }
+            }
+
+            if (queued > 0)
+            {
+                _mod.Log(LogPrefix + "Delegation plan for " + plan.PolityId + " queued " + queued
+                    + " production units (" + (plan.ExecutedHats == null ? 0 : plan.ExecutedHats.Count)
+                    + " hats); budgetVerified=" + plan.ZeroCheatBudgetVerified + ".");
             }
         }
 

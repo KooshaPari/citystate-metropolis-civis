@@ -278,8 +278,10 @@ namespace Civis.Metropolis.Mod
                 LotBuildingCollision.Build(lu);
                 return lu;
             }
-            catch
+            catch (Exception ex)
             {
+                Debug.LogWarning("[CivisMetropolis] DetachedVpigLotSpawner.SpawnDetachedVpigParcel failed for '"
+                    + name + "': " + ex.Message);
                 try { UnityEngine.Object.Destroy(go); } catch { }
                 return null;
             }

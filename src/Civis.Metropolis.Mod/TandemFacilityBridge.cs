@@ -65,8 +65,8 @@ namespace Civis.Metropolis.Mod
             }
 
             DiscoverBuildingSetsAndProps(out List<string> availablePrefabs);
-            _assetRegistry = new CivisAssetMeshRegistry(_mod);
-            _assetRegistry.LoadAll();
+            // Share one registry with the other bridges; duplicate loads doubled GPU allocations.
+            _assetRegistry = CivisAssetMeshRegistry.AcquireShared(_mod);
 
             int mapSizeMeters = SG.WORLD_SIZE > 0
                 ? SG.WORLD_SIZE
@@ -176,7 +176,8 @@ namespace Civis.Metropolis.Mod
             // Register lightweight GPU-instanced perimeter props strictly via VPIGPropManager
             // (bypasses DataManager._.allProps and LotManager.propAreaData => $0 player upkeep!)
             RegisterDecorativeVpigProps(facility, def, worldPos);
-            RegisterCleanRoomFortification(facility, def.Id ?? facility.StructureId, worldPos);
+            RegisterCleanRoomFortification(facility, def.Id ?? facility.StructureId, worldPos,
+                facility.PolityId == LivingWorldController.PlayerPolityId);
             return lu != null;
         }
 
@@ -185,7 +186,7 @@ namespace Civis.Metropolis.Mod
         /// only when its structure id maps to one of the six generated defensive props;
         /// all unrelated facilities keep the existing decorative path.
         /// </summary>
-        private void RegisterCleanRoomFortification(FacilityInstance facility, string structureId, Vector3 worldPos)
+        private void RegisterCleanRoomFortification(FacilityInstance facility, string structureId, Vector3 worldPos, bool isPlayer)
         {
             if (_assetRegistry == null)
             {
@@ -207,7 +208,7 @@ namespace Civis.Metropolis.Mod
                     Vector3.one);
                 GameObject prefab = new GameObject("Civis_Fortification_" + structureId);
                 prefab.AddComponent<MeshFilter>().sharedMesh = mesh;
-                prefab.AddComponent<MeshRenderer>().sharedMaterial = _assetRegistry.GetMaterial(false);
+                prefab.AddComponent<MeshRenderer>().sharedMaterial = _assetRegistry.GetMaterial(isPlayer);
                 object ownerKey = new object();
                 VPIGPropManager.Register(ownerKey, prefab, matrix, 4);
                 _vpigPropOwnerKeys.Add(ownerKey);
@@ -317,7 +318,7 @@ namespace Civis.Metropolis.Mod
 
             if (_assetRegistry != null)
             {
-                _assetRegistry.Dispose();
+                _assetRegistry.Release();
                 _assetRegistry = null;
             }
 

@@ -65,6 +65,8 @@ namespace Civis.Metropolis.Mod
         public int FallbackCount => _fallbacks.Count;
         public IReadOnlyList<string> Fallbacks => _fallbacks;
         public int AssetMaterialCount => _assetMaterials.Count;
+        /// <summary>Texture-map bindings across the 17 per-asset AI materials (17 x 3 = 51 when healthy).</summary>
+        public int BoundTextureCount => CountDistinctBoundTextures();
         public Material PlayerMaterial { get; private set; }
         public Material AiMaterial { get; private set; }
 
@@ -142,7 +144,7 @@ namespace Civis.Metropolis.Mod
         public static bool VerifyAtBoot(CivisMetropolisMod mod)
         {
             var registry = new CivisAssetMeshRegistry(mod);
-            bool ok = registry.LoadAll(createMaterials: false);
+            bool ok = registry.LoadAll(createMaterials: true);
             registry.Dispose();
             return ok;
         }
@@ -186,6 +188,11 @@ namespace Civis.Metropolis.Mod
             string report = "Clean-room assets loaded: " + LoadedMeshCount + "/" + RequiredCount
                 + " meshes, " + LoadedTextureCount + "/" + (RequiredCount * 3)
                 + " textures, " + AssetMaterialCount + " per-asset materials, fallbacks=" + FallbackCount + ".";
+            if (createMaterials)
+            {
+                report += " Bound PBR textures: " + BoundTextureCount + "/" + (RequiredCount * 3)
+                    + " across " + _assetMaterials.Count + " per-asset materials.";
+            }
             if (FallbackCount == 0)
             {
                 _mod.Log(LogPrefix + report);
@@ -294,10 +301,10 @@ namespace Civis.Metropolis.Mod
 
         private Mesh TryLoadMesh(string name)
         {
-            string path = Path.Combine(_modFolder, "assets", "models", name + ".fbx");
+            string path = ResolveAssetPath("models", name + ".fbx");
             try
             {
-                if (!File.Exists(path))
+                if (path == null)
                 {
                     return null;
                 }
@@ -319,10 +326,10 @@ namespace Civis.Metropolis.Mod
 
         private void TryLoadTexture(string name, string channel)
         {
-            string path = Path.Combine(_modFolder, "assets", "textures", name + "_" + channel + ".png");
+            string path = ResolveAssetPath("textures", name + "_" + channel + ".png");
             try
             {
-                if (!File.Exists(path))
+                if (path == null)
                 {
                     return;
                 }
@@ -340,12 +347,42 @@ namespace Civis.Metropolis.Mod
             }
         }
 
+        /// <summary>
+        /// Resolves the staged clean-room pack in either layout: the source tree keeps
+        /// assets/civis-modern-props/{models,textures}, while deploy-mod.ps1 stages a flat
+        /// assets/{models,textures}. The modern-props layout wins when both are present.
+        /// </summary>
+        private string ResolveAssetPath(string channel, string fileName)
+        {
+            string modern = Path.Combine(_modFolder, "assets", "civis-modern-props", channel, fileName);
+            if (File.Exists(modern))
+            {
+                return modern;
+            }
+
+            string staged = Path.Combine(_modFolder, "assets", channel, fileName);
+            return File.Exists(staged) ? staged : null;
+        }
+
         private void CreateMaterials()
         {
-            Material template = Assets._ != null ? Assets._.construction : null;
+            // construction uses the legacy _Tint shader and has no _BaseColorMap /
+            // _NormalMap / _MaskMap properties, so its clones silently drop all 51 maps.
+            // Props0 is the real HDRP/Lit material; Shader.Find is the last resort.
+            Material template = Assets._ != null ? Assets._.Props0 : null;
             if (template == null)
             {
-                _mod.LogWarning(LogPrefix + "Clean-room material template unavailable; shader fallback active.");
+                Shader litShader = Shader.Find("HDRP/Lit");
+                if (litShader != null)
+                {
+                    template = new Material(litShader) { name = "CivisCleanRoom_HdrpLitTemplate" };
+                    _ownedMaterials.Add(template);
+                }
+            }
+
+            if (template == null)
+            {
+                _mod.LogWarning(LogPrefix + "Clean-room HDRP/Lit material template unavailable; per-asset PBR materials skipped.");
                 return;
             }
 
@@ -364,6 +401,25 @@ namespace Civis.Metropolis.Mod
                 _assetMaterials[name] = ai;
                 _assetPlayerMaterials[name] = player;
             }
+        }
+
+        private int CountDistinctBoundTextures()
+        {
+            int count = 0;
+            for (int i = 0; i < AssetNames.Length; i++)
+            {
+                Material mat = _assetMaterials.TryGetValue(AssetNames[i], out Material bound) ? bound : null;
+                if (mat == null)
+                {
+                    continue;
+                }
+
+                if (mat.GetTexture("_BaseColorMap") != null) count++;
+                if (mat.GetTexture("_NormalMap") != null) count++;
+                if (mat.GetTexture("_MaskMap") != null) count++;
+            }
+
+            return count;
         }
 
         private Material CreateMaterial(Material template, string name, string assetName, Color tint)

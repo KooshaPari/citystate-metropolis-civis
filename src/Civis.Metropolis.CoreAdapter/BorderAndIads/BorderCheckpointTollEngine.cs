@@ -96,6 +96,16 @@ namespace Civis.Metropolis.CoreAdapter.BorderAndIads
 
         public IReadOnlyDictionary<string, BorderCheckpoint> Checkpoints => _checkpoints;
 
+        /// <summary>
+        /// Removes all registered checkpoints and embargo state. Used when replacing live
+        /// checkpoints with a persisted snapshot on save reload.
+        /// </summary>
+        public void Clear()
+        {
+            _checkpoints.Clear();
+            _embargoedPolities.Clear();
+        }
+
         public BorderCheckpoint RegisterCheckpoint(BorderCheckpoint checkpoint)
         {
             if (checkpoint == null)

@@ -59,6 +59,7 @@ namespace Civis.Metropolis.CoreAdapter
         public GodSandboxSettings GodSandbox { get; set; } = new GodSandboxSettings();
         public List<PolitySettlementState> SettlementStates { get; set; } = new List<PolitySettlementState>();
         public TandemPersistenceState TandemState { get; set; } = new TandemPersistenceState();
+        public CivisUrbanPersistenceState UrbanState { get; set; } = new CivisUrbanPersistenceState();
         public string SavedUtc { get; set; } = string.Empty;
         public string WorldChecksum { get; set; } = string.Empty;
         public CivisWorldState World { get; set; }
@@ -292,11 +293,241 @@ namespace Civis.Metropolis.CoreAdapter
                     });
                 }
 
+                header.WriteBlock("urban_state", us =>
+                {
+                    List<PersistedUrbanPlan> plans = envelope.UrbanState != null && envelope.UrbanState.Plans != null
+                        ? envelope.UrbanState.Plans
+                        : new List<PersistedUrbanPlan>();
+                    us.WriteInt32("plan_count", plans.Count);
+                    for (int i = 0; i < plans.Count; i++)
+                    {
+                        PersistedUrbanPlan p = plans[i];
+                        if (p == null) continue;
+                        string pk = "p_" + i.ToString(CultureInfo.InvariantCulture);
+                        us.WriteBlock(pk, pb =>
+                        {
+                            pb.WriteUInt32("polity_id", p.PolityId);
+                            pb.WriteInt32("personality", p.Personality);
+                            pb.WriteInt32("phase", p.CurrentPhase);
+                            pb.WriteInt32("anchor_x", p.AnchorXMm);
+                            pb.WriteInt32("anchor_z", p.AnchorZMm);
+                            pb.WriteInt32("axis_yaw", p.AxisYawMilliDeg);
+
+                            List<PersistedUrbanJunction> junctions = p.Junctions ?? new List<PersistedUrbanJunction>();
+                            pb.WriteInt32("junction_count", junctions.Count);
+                            for (int j = 0; j < junctions.Count; j++)
+                            {
+                                PersistedUrbanJunction junction = junctions[j];
+                                if (junction == null) continue;
+                                pb.WriteBlock("j_" + j.ToString(CultureInfo.InvariantCulture), jb =>
+                                {
+                                    jb.WriteInt32("id", junction.JunctionId);
+                                    jb.WriteInt32("x", junction.XMm);
+                                    jb.WriteInt32("z", junction.ZMm);
+                                    jb.WriteInt32("y", junction.ElevationMm);
+                                });
+                            }
+
+                            List<PersistedUrbanRoad> roads = p.Roads ?? new List<PersistedUrbanRoad>();
+                            pb.WriteInt32("road_count", roads.Count);
+                            for (int r = 0; r < roads.Count; r++)
+                            {
+                                PersistedUrbanRoad road = roads[r];
+                                if (road == null) continue;
+                                pb.WriteBlock("r_" + r.ToString(CultureInfo.InvariantCulture), rb =>
+                                {
+                                    rb.WriteInt32("id", road.SegmentId);
+                                    rb.WriteInt32("a", road.JunctionA);
+                                    rb.WriteInt32("b", road.JunctionB);
+                                    rb.WriteInt32("class", road.Class);
+                                    rb.WriteInt32("width_mm", road.WidthMm);
+                                    rb.WriteInt32("grade_bp", road.MaxGradeBp);
+                                    rb.WriteInt32("phase", road.Phase);
+                                });
+                            }
+
+                            List<PersistedUrbanParcel> parcels = p.Parcels ?? new List<PersistedUrbanParcel>();
+                            pb.WriteInt32("parcel_count", parcels.Count);
+                            for (int q = 0; q < parcels.Count; q++)
+                            {
+                                PersistedUrbanParcel parcel = parcels[q];
+                                if (parcel == null) continue;
+                                pb.WriteBlock("q_" + q.ToString(CultureInfo.InvariantCulture), qb =>
+                                {
+                                    qb.WriteInt32("parcel_id", parcel.ParcelId);
+                                    qb.WriteInt32("polity_id", parcel.PolityId);
+                                    qb.WriteInt32("zone", parcel.ZoneKind);
+                                    qb.WriteInt32("role", parcel.FacilityRole);
+                                    qb.WriteInt32("cx", parcel.CenterXMm);
+                                    qb.WriteInt32("cz", parcel.CenterZMm);
+                                    qb.WriteInt32("w", parcel.WidthMm);
+                                    qb.WriteInt32("d", parcel.DepthMm);
+                                    qb.WriteInt32("yaw", parcel.YawMilliDeg);
+                                    qb.WriteInt32("stories", parcel.Stories);
+                                    qb.WriteInt32("style", parcel.StyleSeed);
+                                    qb.WriteBool("fence", parcel.NeedsPerimeterFence);
+                                    qb.WriteInt32("fronting", parcel.FrontingSegmentId);
+                                    qb.WriteInt32("phase", parcel.Phase);
+                                });
+                            }
+                        });
+                    }
+
+                    Dictionary<uint, int> damage = envelope.UrbanState != null && envelope.UrbanState.PolityDamageBp != null
+                        ? envelope.UrbanState.PolityDamageBp
+                        : new Dictionary<uint, int>();
+                    var damageKeys = new List<uint>(damage.Keys);
+                    damageKeys.Sort();
+                    us.WriteInt32("damage_count", damageKeys.Count);
+                    for (int i = 0; i < damageKeys.Count; i++)
+                    {
+                        uint pid = damageKeys[i];
+                        us.WriteUInt32("d_" + i.ToString(CultureInfo.InvariantCulture), pid);
+                        us.WriteInt32("v_" + i.ToString(CultureInfo.InvariantCulture), damage[pid]);
+                    }
+
+                    List<PersistedUrbanLotDamage> damagedLots = envelope.UrbanState != null && envelope.UrbanState.DamagedLots != null
+                        ? envelope.UrbanState.DamagedLots
+                        : new List<PersistedUrbanLotDamage>();
+                    us.WriteInt32("lot_damage_count", damagedLots.Count);
+                    for (int i = 0; i < damagedLots.Count; i++)
+                    {
+                        PersistedUrbanLotDamage lot = damagedLots[i];
+                        if (lot == null) continue;
+                        us.WriteBlock("l_" + i.ToString(CultureInfo.InvariantCulture), lb =>
+                        {
+                            lb.WriteInt32("lot_id", lot.LotId);
+                            lb.WriteUInt32("owner", lot.OwnerPolityId);
+                            lb.WriteInt32("tile_x", lot.TileX);
+                            lb.WriteInt32("tile_y", lot.TileY);
+                            lb.WriteInt32("out", lot.BaseOutputCapacity);
+                            lb.WriteInt32("house", lot.BaseHousingCapacity);
+                            lb.WriteInt32("steel", lot.BaseSteelPartsCost);
+                            lb.WriteInt32("labor", lot.BaseLaborUnits);
+                            lb.WriteInt32("hp_bp", lot.StructuralHpBp);
+                        });
+                    }
+
+                    List<PersistedBorderCheckpoint> checkpoints = envelope.UrbanState != null && envelope.UrbanState.Checkpoints != null
+                        ? envelope.UrbanState.Checkpoints
+                        : new List<PersistedBorderCheckpoint>();
+                    us.WriteInt32("checkpoint_count", checkpoints.Count);
+                    for (int i = 0; i < checkpoints.Count; i++)
+                    {
+                        PersistedBorderCheckpoint cp = checkpoints[i];
+                        if (cp == null) continue;
+                        us.WriteBlock("c_" + i.ToString(CultureInfo.InvariantCulture), cb =>
+                        {
+                            cb.WriteString("id", cp.CheckpointId ?? string.Empty);
+                            cb.WriteUInt32("owner", cp.OwnerPolityId);
+                            cb.WriteInt32("road_slot", cp.RoadSlotId);
+                            cb.WriteInt32("tile_x", cp.TileX);
+                            cb.WriteInt32("tile_y", cp.TileY);
+                            cb.WriteInt32("gate", cp.GateMode);
+                            cb.WriteInt64("toll_rate", cp.TollRateMinorPerVehicle);
+                            cb.WriteBool("tower", cp.HasGuardTowerSupport);
+                            cb.WriteBool("at", cp.HasAntiTankObstacles);
+                            cb.WriteInt32("integrity_bp", cp.IntegrityBp);
+                            cb.WriteInt32("towers", cp.GuardTowerCount);
+                            cb.WriteInt32("walls", cp.PerimeterWallSegments);
+                            cb.WriteInt32("bunkers", cp.BunkerCount);
+                            cb.WriteInt32("dragons", cp.DragonsTeethCount);
+                            cb.WriteInt64("toll_total", cp.CumulativeTollRevenueMinor);
+                            cb.WriteInt64("passed", cp.CumulativeVehiclesPassed);
+                            cb.WriteInt64("blocked", cp.CumulativeVehiclesBlocked);
+                        });
+                    }
+                });
+
                 header.FlushTo(stream);
 
                 KeyedSerializer.WriteWorld(envelope.World, stream);
                 return stream.ToArray();
             }
+        }
+
+        /// <summary>
+        /// Returns the field count of the Wsii world root keyed block inside a serialized
+        /// civis-state.dat payload. Used by soak assertions to prove every root block stays
+        /// below Wsii.Civis.Core.CivisConstants.MaxFieldsPerBlock (4096).
+        /// </summary>
+        public static int ReadWorldRootFieldCount(byte[] payload)
+        {
+            if (payload == null || payload.Length < 4)
+            {
+                throw new ArgumentException("Save payload is too short.", nameof(payload));
+            }
+
+            using (var reader = new ByteArrayKeyedReader(payload))
+            {
+                reader.Read(out uint magic);
+                if (magic != MagicHeader)
+                {
+                    throw new InvalidDataException("Invalid Civis Metropolis save magic header.");
+                }
+
+                KeyedCodec.SkipBlock(reader);
+                reader.Read(out int rootFieldCount);
+                return rootFieldCount;
+            }
+        }
+
+        /// <summary>
+        /// Reports the field count of the world root block plus every nested root block and
+        /// every root *_count field. Soak gates assert each value stays below 4096.
+        /// </summary>
+        public static Dictionary<string, int> ReadWorldFieldCounts(byte[] payload)
+        {
+            if (payload == null || payload.Length < 4)
+            {
+                throw new ArgumentException("Save payload is too short.", nameof(payload));
+            }
+
+            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            using (var reader = new ByteArrayKeyedReader(payload))
+            {
+                reader.Read(out uint magic);
+                if (magic != MagicHeader)
+                {
+                    throw new InvalidDataException("Invalid Civis Metropolis save magic header.");
+                }
+
+                KeyedCodec.SkipBlock(reader);
+                reader.Read(out int rootFieldCount);
+                counts["__root__"] = rootFieldCount;
+
+                for (int i = 0; i < rootFieldCount; i++)
+                {
+                    reader.Read(out string key);
+                    reader.Read(out byte rawTag);
+                    var tag = (KeyedTypeTag)rawTag;
+                    if (tag == KeyedTypeTag.Block)
+                    {
+                        reader.Read(out int nestedCount);
+                        counts[key] = nestedCount;
+                        for (int n = 0; n < nestedCount; n++)
+                        {
+                            reader.Read(out string _);
+                            reader.Read(out byte nestedRawTag);
+                            KeyedCodec.SkipValue(reader, (KeyedTypeTag)nestedRawTag);
+                        }
+                    }
+                    else if (tag == KeyedTypeTag.Int32)
+                    {
+                        reader.Read(out int value);
+                        if (key.EndsWith("_count", StringComparison.Ordinal))
+                        {
+                            counts[key] = value;
+                        }
+                    }
+                    else
+                    {
+                        KeyedCodec.SkipValue(reader, tag);
+                    }
+                }
+            }
+
+            return counts;
         }
 
         public static CivisMetropolisSaveEnvelope Deserialize(byte[] payload, CivisSaveLoadOptions options = null)
@@ -575,6 +806,144 @@ namespace Civis.Metropolis.CoreAdapter
                         }
                     }
 
+                    var restoredUrban = new CivisUrbanPersistenceState();
+                    if (header.Contains("urban_state") && header.TryGetBlock("urban_state", out KeyedBlockReader us))
+                    {
+                        int planCount = us.GetInt32("plan_count", 0);
+                        for (int i = 0; i < planCount; i++)
+                        {
+                            string pk = "p_" + i.ToString(CultureInfo.InvariantCulture);
+                            if (!us.Contains(pk) || !us.TryGetBlock(pk, out KeyedBlockReader pb)) continue;
+                            uint polityId = pb.GetUInt32("polity_id", 0u);
+                            if (polityId == 0u) continue;
+                            var plan = new PersistedUrbanPlan
+                            {
+                                PolityId = polityId,
+                                Personality = pb.GetInt32("personality", 0),
+                                CurrentPhase = pb.GetInt32("phase", 0),
+                                AnchorXMm = pb.GetInt32("anchor_x", 0),
+                                AnchorZMm = pb.GetInt32("anchor_z", 0),
+                                AxisYawMilliDeg = pb.GetInt32("axis_yaw", 0)
+                            };
+
+                            int junctionCount = pb.GetInt32("junction_count", 0);
+                            for (int j = 0; j < junctionCount; j++)
+                            {
+                                string jk = "j_" + j.ToString(CultureInfo.InvariantCulture);
+                                if (!pb.Contains(jk) || !pb.TryGetBlock(jk, out KeyedBlockReader jb)) continue;
+                                plan.Junctions.Add(new PersistedUrbanJunction
+                                {
+                                    JunctionId = jb.GetInt32("id", 0),
+                                    XMm = jb.GetInt32("x", 0),
+                                    ZMm = jb.GetInt32("z", 0),
+                                    ElevationMm = jb.GetInt32("y", 0)
+                                });
+                            }
+
+                            int roadCount = pb.GetInt32("road_count", 0);
+                            for (int r = 0; r < roadCount; r++)
+                            {
+                                string rk = "r_" + r.ToString(CultureInfo.InvariantCulture);
+                                if (!pb.Contains(rk) || !pb.TryGetBlock(rk, out KeyedBlockReader rb)) continue;
+                                plan.Roads.Add(new PersistedUrbanRoad
+                                {
+                                    SegmentId = rb.GetInt32("id", 0),
+                                    JunctionA = rb.GetInt32("a", 0),
+                                    JunctionB = rb.GetInt32("b", 0),
+                                    Class = rb.GetInt32("class", 0),
+                                    WidthMm = rb.GetInt32("width_mm", 0),
+                                    MaxGradeBp = rb.GetInt32("grade_bp", 0),
+                                    Phase = rb.GetInt32("phase", 0)
+                                });
+                            }
+
+                            int parcelCount = pb.GetInt32("parcel_count", 0);
+                            for (int q = 0; q < parcelCount; q++)
+                            {
+                                string qk = "q_" + q.ToString(CultureInfo.InvariantCulture);
+                                if (!pb.Contains(qk) || !pb.TryGetBlock(qk, out KeyedBlockReader qb)) continue;
+                                plan.Parcels.Add(new PersistedUrbanParcel
+                                {
+                                    ParcelId = qb.GetInt32("parcel_id", 0),
+                                    PolityId = qb.GetInt32("polity_id", (int)polityId),
+                                    ZoneKind = qb.GetInt32("zone", 0),
+                                    FacilityRole = qb.GetInt32("role", -1),
+                                    CenterXMm = qb.GetInt32("cx", 0),
+                                    CenterZMm = qb.GetInt32("cz", 0),
+                                    WidthMm = qb.GetInt32("w", 0),
+                                    DepthMm = qb.GetInt32("d", 0),
+                                    YawMilliDeg = qb.GetInt32("yaw", 0),
+                                    Stories = qb.GetInt32("stories", 1),
+                                    StyleSeed = qb.GetInt32("style", 0),
+                                    NeedsPerimeterFence = qb.GetBool("fence", false),
+                                    FrontingSegmentId = qb.GetInt32("fronting", 0),
+                                    Phase = qb.GetInt32("phase", 0)
+                                });
+                            }
+
+                            restoredUrban.Plans.Add(plan);
+                        }
+
+                        int damageCount = us.GetInt32("damage_count", 0);
+                        for (int i = 0; i < damageCount; i++)
+                        {
+                            string dk = "d_" + i.ToString(CultureInfo.InvariantCulture);
+                            string vk = "v_" + i.ToString(CultureInfo.InvariantCulture);
+                            if (!us.Contains(dk) || !us.Contains(vk)) continue;
+                            restoredUrban.PolityDamageBp[us.GetUInt32(dk, 0u)] = us.GetInt32(vk, 0);
+                        }
+
+                        int lotDamageCount = us.GetInt32("lot_damage_count", 0);
+                        for (int i = 0; i < lotDamageCount; i++)
+                        {
+                            string lk = "l_" + i.ToString(CultureInfo.InvariantCulture);
+                            if (!us.Contains(lk) || !us.TryGetBlock(lk, out KeyedBlockReader lb)) continue;
+                            int lotId = lb.GetInt32("lot_id", 0);
+                            if (lotId <= 0) continue;
+                            restoredUrban.DamagedLots.Add(new PersistedUrbanLotDamage
+                            {
+                                LotId = lotId,
+                                OwnerPolityId = lb.GetUInt32("owner", 0u),
+                                TileX = lb.GetInt32("tile_x", 0),
+                                TileY = lb.GetInt32("tile_y", 0),
+                                BaseOutputCapacity = lb.GetInt32("out", 0),
+                                BaseHousingCapacity = lb.GetInt32("house", 0),
+                                BaseSteelPartsCost = lb.GetInt32("steel", 0),
+                                BaseLaborUnits = lb.GetInt32("labor", 0),
+                                StructuralHpBp = lb.GetInt32("hp_bp", 0)
+                            });
+                        }
+
+                        int checkpointCount = us.GetInt32("checkpoint_count", 0);
+                        for (int i = 0; i < checkpointCount; i++)
+                        {
+                            string ck = "c_" + i.ToString(CultureInfo.InvariantCulture);
+                            if (!us.Contains(ck) || !us.TryGetBlock(ck, out KeyedBlockReader cb)) continue;
+                            string checkpointId = cb.GetString("id", string.Empty);
+                            if (string.IsNullOrWhiteSpace(checkpointId)) continue;
+                            restoredUrban.Checkpoints.Add(new PersistedBorderCheckpoint
+                            {
+                                CheckpointId = checkpointId,
+                                OwnerPolityId = cb.GetUInt32("owner", 0u),
+                                RoadSlotId = cb.GetInt32("road_slot", 0),
+                                TileX = cb.GetInt32("tile_x", 0),
+                                TileY = cb.GetInt32("tile_y", 0),
+                                GateMode = cb.GetInt32("gate", 0),
+                                TollRateMinorPerVehicle = cb.GetInt64("toll_rate", 0L),
+                                HasGuardTowerSupport = cb.GetBool("tower", false),
+                                HasAntiTankObstacles = cb.GetBool("at", false),
+                                IntegrityBp = cb.GetInt32("integrity_bp", 0),
+                                GuardTowerCount = cb.GetInt32("towers", 0),
+                                PerimeterWallSegments = cb.GetInt32("walls", 0),
+                                BunkerCount = cb.GetInt32("bunkers", 0),
+                                DragonsTeethCount = cb.GetInt32("dragons", 0),
+                                CumulativeTollRevenueMinor = cb.GetInt64("toll_total", 0L),
+                                CumulativeVehiclesPassed = cb.GetInt64("passed", 0L),
+                                CumulativeVehiclesBlocked = cb.GetInt64("blocked", 0L)
+                            });
+                        }
+                    }
+
                     CivisWorldState world = KeyedSerializer.ReadWorld(reader);
                     string computedChecksum = KeyedSerializer.WorldChecksum(world);
 
@@ -600,6 +969,7 @@ namespace Civis.Metropolis.CoreAdapter
                         GodSandbox = sandbox,
                         SettlementStates = restoredSettlements,
                         TandemState = restoredTandem,
+                        UrbanState = restoredUrban,
                         SavedUtc = savedUtc,
                         WorldChecksum = computedChecksum,
                         World = world

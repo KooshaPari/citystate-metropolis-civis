@@ -231,6 +231,25 @@ namespace Civis.Metropolis.SoakHarness
             Program.Assert(collapseEventsSeen >= 1, "Expected UrbanDamageTracker to record at least 1 lot collapse.");
             Program.Assert(repairedAfterCollapse && targetLot.StructuralHpBp > 0, "Expected UrbanDamageTracker repair after collapse.");
 
+            // P2-14: prove the 365-day combined-arms world still serializes under the 4096 ceiling.
+            var saveEnvelope = new CivisMetropolisSaveEnvelope
+            {
+                FormatVersion = CivisMetropolisSaveCodec.CurrentFormatVersion,
+                ModVersion = "0.7.0",
+                CoreCommitSha = CoreSelfCheck.PinnedCoreCommitSha,
+                ActivePackId = pack.PackId,
+                MapWorldSizeMeters = ctrl.Bounds.WorldSizeMeters,
+                MapGridDimension = ctrl.Grid.GridDimension,
+                MapIsExtended = ctrl.Bounds.IsExtendedMap,
+                MapBounds = ctrl.Bounds,
+                GodSandbox = ctrl.SandboxSettings.Clone(),
+                SettlementStates = ctrl.SnapshotSettlementStates(),
+                UrbanState = new CivisUrbanPersistenceState(),
+                World = ctrl.World
+            };
+            byte[] payload = CivisMetropolisSaveCodec.Serialize(saveEnvelope);
+            Program.AssertRootFieldCounts(payload, 365);
+
             Console.WriteLine($"    [ScenarioB Metrics] days=365, techTier=T{aiSit.TechTier}, dronesProduced={totalDronesProduced}, salvos={totalSalvosFired}, intercepts={totalIntercepts}, leakers={totalLeakers}, ammoDrawn={initialTotalAmmo - finalTotalAmmo}, collapses={collapseEventsSeen}, repairedHpBp={targetLot.StructuralHpBp}");
         }
     }
