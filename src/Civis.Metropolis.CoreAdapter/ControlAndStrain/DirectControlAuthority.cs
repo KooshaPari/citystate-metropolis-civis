@@ -112,6 +112,14 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
         {
             ValidateTargetId(targetId);
             ValidateTier(baselineTier);
+            ValidateTierForKind(baselineTier, kind, nameof(baselineTier));
+
+            // Reconcile any active lease with a requested kind change before touching state.
+            if (_activeLeaseByTarget.TryGetValue(targetId, out DirectControlLease existing))
+            {
+                ValidateTierForKind(existing.Tier, kind, nameof(kind));
+            }
+
             _baselineTierByTarget[targetId] = baselineTier;
             _formationByTarget[targetId] = formationId;
             _kindByTarget[targetId] = kind;
@@ -121,6 +129,7 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
         {
             EnsureRegistered(targetId);
             ValidateTier(baselineTier);
+            ValidateTierForKind(baselineTier, _kindByTarget[targetId], nameof(baselineTier));
             _baselineTierByTarget[targetId] = baselineTier;
         }
 
@@ -162,6 +171,9 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
             }
 
             uint formationId = _formationByTarget[targetId];
+
+            // Re-acquiring an active lease replaces it by design; document intent explicitly.
+            // Sibling targets are never touched (Anti-X4 guarantee).
             var lease = new DirectControlLease(targetId, kind, formationId, tier, issuedTick, timeoutTicks, wconOverride);
             _activeLeaseByTarget[targetId] = lease;
             return lease;
@@ -299,6 +311,15 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
             if (!Enum.IsDefined(typeof(ControlTier), tier))
             {
                 throw new ArgumentOutOfRangeException(nameof(tier), "ControlTier is not defined.");
+            }
+        }
+
+        private static void ValidateTierForKind(ControlTier tier, ControlTargetKind kind, string paramName)
+        {
+            if (tier == ControlTier.TurretOverride && kind != ControlTargetKind.Turret)
+            {
+                throw new ArgumentException(
+                    "TurretOverride tier requires a turret target.", paramName);
             }
         }
     }

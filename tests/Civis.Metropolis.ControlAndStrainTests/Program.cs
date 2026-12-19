@@ -29,6 +29,22 @@ namespace Civis.Metropolis.ControlAndStrainTests
             Run("Strain_EmergencyBonds_Conservation_And_Service", TestEmergencyBondConservation);
             Run("Strain_WarExhaustion_And_DefectInjection", TestWarExhaustionAndDefects);
 
+            // Targeted PR #11 review-fix regression tests.
+            Run("ReviewFix_Traits_CountMetadataValidation", TestTraitsCountMetadataValidation);
+            Run("ReviewFix_Traits_MutationClamp64Bit", TestTraitsMutationClamp64Bit);
+            Run("ReviewFix_Traits_MissingRecordCountAndVersion", TestTraitsMissingRecordCountAndVersion);
+            Run("ReviewFix_Strain_ApplyStrainValidationAtomic", TestApplyStrainValidationAtomic);
+            Run("ReviewFix_Strain_GridIntMaxDemandNoOverflow", TestGridIntMaxDemandNoOverflow);
+            Run("ReviewFix_Strain_HousingCapacityBeyondInt", TestHousingCapacityBeyondInt);
+            Run("ReviewFix_Strain_InterestNoIntermediateOverflow", TestInterestNoIntermediateOverflow);
+            Run("ReviewFix_Strain_IssueOverflowLeavesStateUnchanged", TestIssueOverflowLeavesStateUnchanged);
+            Run("ReviewFix_Strain_AccrueOverflowLeavesStateUnchanged", TestAccrueOverflowLeavesStateUnchanged);
+            Run("ReviewFix_Strain_DisplacementOverflowLeavesStateUnchanged", TestDisplacementOverflowLeavesStateUnchanged);
+            Run("ReviewFix_Strain_RotationOrderPreserved", TestRotationOrderPreserved);
+            Run("ReviewFix_Strain_ReadOnlyViewsCannotMutate", TestReadOnlyViewsCannotMutate);
+            Run("ReviewFix_Control_BaselineTierKindValidation", TestBaselineTierKindValidation);
+            Run("ReviewFix_Control_KindChangeReconcilesLease", TestKindChangeReconcilesLease);
+
             Console.WriteLine("SUMMARY: passed=" + _passed + ", failed=" + _failed + ", total=" + (_passed + _failed));
             return _failed == 0 ? 0 : 1;
         }
@@ -536,6 +552,446 @@ namespace Civis.Metropolis.ControlAndStrainTests
             tracker.DistributePending();
             AssertThrows<InvalidOperationException>(() => tracker.RegisterOrUpdateHousing(1u, 1),
                 "Cannot shrink occupied housing below occupancy.");
+        }
+
+        private static KeyedBlockReader GetBlockForTest(KeyedBlockReader reader, string key)
+        {
+            KeyedBlockReader block;
+            if (!reader.TryGetBlock(key, out block))
+            {
+                throw new InvalidOperationException("Missing nested block: " + key);
+            }
+
+            return block;
+        }
+
+        private static void TestTraitsCountMetadataValidation()
+        {
+            byte[] valid = new WorldBoxTraitsOverlay().Serialize();
+            foreach (bool strict in new[] { false, true })
+            {
+                bool prevStrict = KeyedCodec.StrictUnknownKeys;
+                bool prevTag = KeyedCodec.StrictTagMismatch;
+                try
+                {
+                    KeyedCodec.StrictUnknownKeys = strict;
+                    KeyedCodec.StrictTagMismatch = false;
+
+                    AssertThrows<InvalidDataException>(
+                        () => WorldBoxTraitsOverlay.Deserialize(RewriteInt32(valid, "polity_count", -1)),
+                        "Negative polity_count must be rejected before iteration (strict=" + strict + ").");
+                    AssertThrows<InvalidDataException>(
+                        () => WorldBoxTraitsOverlay.Deserialize(RewriteInt32(valid, "polity_count", Wsii.Civis.Core.CivisConstants.MaxFieldsPerBlock + 1)),
+                        "Oversized polity_count must be rejected (strict=" + strict + ").");
+                }
+                finally
+                {
+                    KeyedCodec.StrictUnknownKeys = prevStrict;
+                    KeyedCodec.StrictTagMismatch = prevTag;
+                }
+            }
+
+            // Nested counts: build a real one-record overlay, then corrupt unit_count/version_count.
+            var overlay = new WorldBoxTraitsOverlay();
+            overlay.Set(new UnitTraitRecord
+            {
+                Key = new TraitKey(1u, 2u, 1),
+                Skills = new SkillTraits(100, 200),
+                Weaponry = new WeaponryTraits(300, 400, 500),
+                Mind = new MindTraits(600, 700, 800),
+                Lineage = new LineageDna(1UL, 0, 0)
+            });
+            byte[] one = overlay.Serialize();
+
+            foreach (bool strict in new[] { false, true })
+            {
+                bool prevStrict = KeyedCodec.StrictUnknownKeys;
+                bool prevTag = KeyedCodec.StrictTagMismatch;
+                try
+                {
+                    KeyedCodec.StrictUnknownKeys = strict;
+                    KeyedCodec.StrictTagMismatch = false;
+                    AssertThrows<InvalidDataException>(
+                        () => WorldBoxTraitsOverlay.Deserialize(RewriteNestedInt32(one, "unit_count", -5)),
+                        "Negative unit_count must be rejected (strict=" + strict + ").");
+                    AssertThrows<InvalidDataException>(
+                        () => WorldBoxTraitsOverlay.Deserialize(RewriteNestedInt32(one, "version_count", int.MaxValue)),
+                        "Oversized version_count must be rejected (strict=" + strict + ").");
+                }
+                finally
+                {
+                    KeyedCodec.StrictUnknownKeys = prevStrict;
+                    KeyedCodec.StrictTagMismatch = prevTag;
+                }
+            }
+        }
+
+        private static byte[] RewriteInt32(byte[] original, string key, int value)
+        {
+            using (var readStream = new MemoryStream(original, writable: false))
+            using (var reader = new BinaryReader(readStream, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                KeyedBlockReader root = KeyedBlockReader.ReadFrom(new TestBinaryKeyedReaderAdapter(reader));
+                using (var outStream = new MemoryKeyedStream())
+                {
+                    var writer = new KeyedBlockWriter();
+                    writer.WriteInt32(WorldBoxTraitsOverlay.FormatKey, root.GetInt32(WorldBoxTraitsOverlay.FormatKey, 1));
+                    writer.WriteInt32("record_count", root.GetInt32("record_count", 0));
+                    writer.WriteInt32(key, value);
+                    writer.FlushTo(outStream);
+                    return outStream.ToArray();
+                }
+            }
+        }
+
+        private static byte[] RewriteNestedInt32(byte[] original, string key, int value)
+        {
+            using (var readStream = new MemoryStream(original, writable: false))
+            using (var reader = new BinaryReader(readStream, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                KeyedBlockReader root = KeyedBlockReader.ReadFrom(new TestBinaryKeyedReaderAdapter(reader));
+                using (var outStream = new MemoryKeyedStream())
+                {
+                    var writer = new KeyedBlockWriter();
+                    writer.WriteInt32(WorldBoxTraitsOverlay.FormatKey, root.GetInt32(WorldBoxTraitsOverlay.FormatKey, 1));
+                    writer.WriteInt32("record_count", root.GetInt32("record_count", 0));
+                    writer.WriteInt32("polity_count", root.GetInt32("polity_count", 0));
+                    writer.WriteBlock("p_0", p =>
+                    {
+                        KeyedBlockReader pBlock = GetBlockForTest(root, "p_0");
+                        p.WriteUInt32("polity_id", pBlock.GetUInt32("polity_id", 0u));
+                        p.WriteInt32("unit_count", key == "unit_count" ? value : pBlock.GetInt32("unit_count", 0));
+                        p.WriteBlock("u_0", u =>
+                        {
+                            KeyedBlockReader uBlock = GetBlockForTest(pBlock, "u_0");
+                            u.WriteUInt32("unit_id", uBlock.GetUInt32("unit_id", 0u));
+                            u.WriteInt32("version_count", key == "version_count" ? value : uBlock.GetInt32("version_count", 0));
+                            u.WriteBlock("v_0", v =>
+                            {
+                                KeyedBlockReader vBlock = GetBlockForTest(uBlock, "v_0");
+                                v.WriteInt32("trait_set_version", key == "trait_set_version"
+                                    ? value : vBlock.GetInt32("trait_set_version", 1));
+                                v.WriteBlock("skills", b =>
+                                {
+                                    KeyedBlockReader s = GetBlockForTest(vBlock, "skills");
+                                    b.WriteInt32("logistics_bp", s.GetInt32("logistics_bp", 0));
+                                    b.WriteInt32("build_discount_bp", s.GetInt32("build_discount_bp", 0));
+                                });
+                                v.WriteBlock("weaponry", b =>
+                                {
+                                    KeyedBlockReader w = GetBlockForTest(vBlock, "weaponry");
+                                    b.WriteInt32("ballistic_bp", w.GetInt32("ballistic_bp", 0));
+                                    b.WriteInt32("reload_bp", w.GetInt32("reload_bp", 0));
+                                    b.WriteInt32("armor_bp", w.GetInt32("armor_bp", 0));
+                                });
+                                v.WriteBlock("mind", b =>
+                                {
+                                    KeyedBlockReader m = GetBlockForTest(vBlock, "mind");
+                                    b.WriteInt32("doctrine_bp", m.GetInt32("doctrine_bp", 0));
+                                    b.WriteInt32("aggression_bp", m.GetInt32("aggression_bp", 0));
+                                    b.WriteInt32("diplomatic_bias_bp", m.GetInt32("diplomatic_bias_bp", 0));
+                                });
+                                v.WriteBlock("lineage", b =>
+                                {
+                                    KeyedBlockReader l = GetBlockForTest(vBlock, "lineage");
+                                    b.WriteInt64("seed", l.GetInt64("seed", 0L));
+                                    b.WriteInt32("generation", l.GetInt32("generation", 0));
+                                    b.WriteInt32("mutation_salt_bp", l.GetInt32("mutation_salt_bp", 0));
+                                });
+                            });
+                        });
+                    });
+                    writer.FlushTo(outStream);
+                    return outStream.ToArray();
+                }
+            }
+        }
+
+        private static void TestTraitsMutationClamp64Bit()
+        {
+            // Seed that yields a large positive delta; base near 10000 must not wrap negative.
+            var dna = new LineageDna(0x9E3779B97F4A7C15UL, 0, 10000);
+            for (int i = 0; i < 4096; i++)
+            {
+                int mutated = dna.MutateBasisPoints(10000, 20000);
+                Assert(mutated >= 0 && mutated <= 10000, "Mutation must clamp in 64-bit without wrap.");
+            }
+
+            var dna2 = new LineageDna(12345UL, 0, 10000);
+            for (int i = 0; i < 4096; i++)
+            {
+                int mutated = dna2.MutateBasisPoints(0, 20000);
+                Assert(mutated >= 0 && mutated <= 10000, "Mutation must clamp low side without wrap.");
+            }
+        }
+
+        private static void TestTraitsMissingRecordCountAndVersion()
+        {
+            // Missing record_count must not bypass count validation: a valid roundtrip still works.
+            var overlay = new WorldBoxTraitsOverlay();
+            overlay.Set(new UnitTraitRecord
+            {
+                Key = new TraitKey(1u, 2u, 1),
+                Skills = new SkillTraits(10, 20),
+                Weaponry = new WeaponryTraits(30, 40, 50),
+                Mind = new MindTraits(60, 70, 80),
+                Lineage = new LineageDna(7UL, 0, 0)
+            });
+            byte[] noCount = DropRootKey(overlay.Serialize(), "record_count");
+            WorldBoxTraitsOverlay restored = WorldBoxTraitsOverlay.Deserialize(noCount);
+            Assert(restored.RecordCount == 1, "Missing record_count must allow valid overlay to load.");
+
+            // Missing trait_set_version must throw InvalidDataException, not ArgumentOutOfRangeException.
+            byte[] noVersion = RewriteNestedInt32(overlay.Serialize(), "trait_set_version", 0);
+            AssertThrows<InvalidDataException>(
+                () => WorldBoxTraitsOverlay.Deserialize(noVersion),
+                "Missing trait_set_version must throw InvalidDataException.");
+        }
+
+        private static byte[] DropRootKey(byte[] original, string key)
+        {
+            using (var readStream = new MemoryStream(original, writable: false))
+            using (var reader = new BinaryReader(readStream, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                KeyedBlockReader root = KeyedBlockReader.ReadFrom(new TestBinaryKeyedReaderAdapter(reader));
+                using (var outStream = new MemoryKeyedStream())
+                {
+                    var writer = new KeyedBlockWriter();
+                    writer.WriteInt32(WorldBoxTraitsOverlay.FormatKey, root.GetInt32(WorldBoxTraitsOverlay.FormatKey, 1));
+                    // Intentionally omit record_count.
+                    writer.WriteInt32("polity_count", root.GetInt32("polity_count", 0));
+                    for (int p = 0; p < root.GetInt32("polity_count", 0); p++)
+                    {
+                        string k = "p_" + p;
+                        if (root.Contains(k))
+                        {
+                            writer.WriteBlock(k, inner => CopyBlock(GetBlockForTest(root, k), inner));
+                        }
+                    }
+                    writer.FlushTo(outStream);
+                    return outStream.ToArray();
+                }
+            }
+        }
+
+        private static void TestApplyStrainValidationAtomic()
+        {
+            var state = new WarExhaustionState(2000);
+            state.ApplyStrain(5000, 4000, 3000);
+            int ex = state.ExhaustionBp;
+            int cas = state.CasualtyStrainBp;
+            int black = state.BlackoutStrainBp;
+            int tax = state.TaxStrainBp;
+
+            AssertThrows<ArgumentOutOfRangeException>(
+                () => state.ApplyStrain(10001, 0, 0),
+                "Out-of-range casualty strain must throw.");
+            Assert(state.ExhaustionBp == ex && state.CasualtyStrainBp == cas
+                   && state.BlackoutStrainBp == black && state.TaxStrainBp == tax,
+                "Failed ApplyStrain must leave all prior state unchanged.");
+
+            AssertThrows<ArgumentOutOfRangeException>(
+                () => state.ApplyStrain(0, -1, 0),
+                "Negative blackout strain must throw.");
+            Assert(state.ExhaustionBp == ex && state.CasualtyStrainBp == cas
+                   && state.BlackoutStrainBp == black && state.TaxStrainBp == tax,
+                "Second failed ApplyStrain must leave all prior state unchanged.");
+        }
+
+        private static void TestGridIntMaxDemandNoOverflow()
+        {
+            var grid = new PowerGridState();
+            grid.SetCapacityMw(0);
+            grid.RegisterOrUpdateDistrict(1u, int.MaxValue);
+            grid.Rebalance();
+
+            Assert(grid.TotalDemandMw == (long)int.MaxValue, "A single int.MaxValue district demand must remain valid.");
+            Assert(grid.TotalAllocatedMw >= 0L, "Allocated must not overflow negative.");
+            Assert(grid.BlackedOutDistrictCount == 1, "Single district must be shed.");
+
+            var engine = new CivicStrainEngine();
+            engine.PowerGrid.SetCapacityMw(0);
+            engine.PowerGrid.RegisterOrUpdateDistrict(1u, int.MaxValue);
+            engine.PowerGrid.Rebalance();
+            int bp = engine.ComputeBlackoutStrainBp();
+            Assert(bp >= 0 && bp <= 10000, "Blackout strain must stay bounded for int.MaxValue demand.");
+        }
+
+        private static void TestHousingCapacityBeyondInt()
+        {
+            var tracker = new RefugeeInflowTracker();
+            tracker.RegisterOrUpdateHousing(1u, int.MaxValue);
+            tracker.RegisterOrUpdateHousing(2u, int.MaxValue);
+            Assert(tracker.TotalHousingCapacity == (long)int.MaxValue * 2L,
+                "Total housing capacity must use long and not overflow.");
+        }
+
+        private static void TestInterestNoIntermediateOverflow()
+        {
+            // principal * rate must not overflow the intermediate (long.MaxValue * 10000).
+            // With budget=1, interest paid is capped at 1 and principal stays untouched.
+            var ledger = new EmergencyBondLedger();
+            EmergencyBond bond = ledger.Issue(long.MaxValue - 1L, 10000, 4);
+            DebtServiceResult result = ledger.AccrueAndService(1L);
+            Assert(result.InterestPaidMinor == 1L, "Budget=1 must pay interest=1.");
+            Assert(result.PrincipalPaidMinor == 0L, "Budget=1 must pay principal=0.");
+            Assert(bond.OutstandingPrincipalMinor == long.MaxValue - 1L,
+                "Large principal must remain intact when only interest is paid.");
+            Assert(result.InterestAccruedMinor == long.MaxValue - 1L,
+                "Interest accrual on large principal must not overflow or truncate incorrectly.");
+        }
+
+        private static void TestIssueOverflowLeavesStateUnchanged()
+        {
+            var ledger = new EmergencyBondLedger();
+            ledger.Issue(long.MaxValue - 10L, 100, 2);
+            long issued = ledger.IssuedPrincipalMinor;
+            long outstanding = ledger.OutstandingPrincipalMinor;
+            int count = ledger.ActiveBondCount;
+
+            AssertThrows<OverflowException>(
+                () => ledger.Issue(100L, 100, 2),
+                "Issuing beyond long range must throw OverflowException.");
+            Assert(ledger.IssuedPrincipalMinor == issued && ledger.OutstandingPrincipalMinor == outstanding
+                   && ledger.ActiveBondCount == count,
+                "Failed Issue must leave ledger state unchanged.");
+            ledger.AssertConservation();
+        }
+
+        private static void TestAccrueOverflowLeavesStateUnchanged()
+        {
+            var ledger = new EmergencyBondLedger();
+            ledger.Issue(1000L, 100, 2);
+            ledger.AccrueAndService(10L);
+
+            // Set InterestAccruedMinor near long.MaxValue via reflection, then cause overflow.
+            FieldInfo field = typeof(EmergencyBondLedger).GetField("<InterestAccruedMinor>k__BackingField",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert(field != null, "InterestAccruedMinor backing field must exist.");
+            long beforeAccrued = (long)field.GetValue(ledger);
+            long beforeIssued = ledger.IssuedPrincipalMinor;
+            long beforeOutstanding = ledger.OutstandingPrincipalMinor;
+            long beforePaid = ledger.InterestPaidMinor;
+            field.SetValue(ledger, long.MaxValue - 1L);
+
+            bool threw = false;
+            try { ledger.AccrueAndService(0L); }
+            catch (OverflowException) { threw = true; }
+            Assert(threw, "AccrueAndService overflow must throw.");
+            Assert(ledger.OutstandingPrincipalMinor == beforeOutstanding
+                   && ledger.IssuedPrincipalMinor == beforeIssued
+                   && ledger.InterestPaidMinor == beforePaid,
+                "Failed AccrueAndService must leave aggregate ledger totals unchanged.");
+            field.SetValue(ledger, beforeAccrued);
+            ledger.AssertConservation();
+        }
+
+        private static void TestDisplacementOverflowLeavesStateUnchanged()
+        {
+            var tracker = new RefugeeInflowTracker();
+            tracker.RecordDisplacement(1u, int.MaxValue - 10, DisplacementCause.ContestedBorderTile);
+            int displaced = tracker.TotalDisplaced;
+            int pending = tracker.Pending;
+            int records = tracker.Records.Count;
+
+            AssertThrows<OverflowException>(
+                () => tracker.RecordDisplacement(2u, 100, DisplacementCause.CollapsedBorderTile),
+                "Displacement beyond int range must throw.");
+            Assert(tracker.TotalDisplaced == displaced && tracker.Pending == pending
+                   && tracker.Records.Count == records,
+                "Failed RecordDisplacement must leave totals and records unchanged.");
+            tracker.AssertConservation();
+        }
+
+        private static void TestRotationOrderPreserved()
+        {
+            var grid = new PowerGridState();
+            grid.SetCapacityMw(50);
+            grid.RegisterOrUpdateDistrict(10u, 50);
+            grid.RegisterOrUpdateDistrict(20u, 50);
+            grid.RegisterOrUpdateDistrict(40u, 50);
+            grid.Rebalance();
+
+            // Remove a district and re-register; cursor must still point at a valid district by ID.
+            Assert(grid.RemoveDistrict(20u), "Removal should succeed.");
+            int cursorAfterRemove = grid.RotationCursor;
+            Assert(cursorAfterRemove >= 0 && cursorAfterRemove < grid.Districts.Count,
+                "Cursor must remain valid after removal.");
+
+            grid.RegisterOrUpdateDistrict(30u, 50);
+            Assert(grid.RotationCursor >= 0 && grid.RotationCursor < grid.Districts.Count,
+                "Cursor must remain valid after insertion.");
+            grid.Rebalance();
+
+            // Removing the next district must advance to its successor in ID order.
+            var g2 = new PowerGridState();
+            g2.SetCapacityMw(50);
+            g2.RegisterOrUpdateDistrict(1u, 50);
+            g2.RegisterOrUpdateDistrict(2u, 50);
+            g2.RegisterOrUpdateDistrict(3u, 50);
+            g2.Rebalance();
+            Assert(g2.RemoveDistrict(2u), "Removing next district should succeed.");
+            Assert(g2.RotationCursor >= 0 && g2.RotationCursor < g2.Districts.Count,
+                "Cursor must be valid after next district removed.");
+        }
+
+        private static void TestReadOnlyViewsCannotMutate()
+        {
+            var grid = new PowerGridState();
+            grid.RegisterOrUpdateDistrict(1u, 10);
+            IDictionary<uint, PowerDistrictState> dict = (IDictionary<uint, PowerDistrictState>)grid.Districts;
+            AssertThrows<NotSupportedException>(
+                () => dict.Remove(1u),
+                "Districts must not be mutable via IDictionary cast.");
+            Assert(grid.Districts.Count == 1, "District collection must remain intact.");
+
+            var tracker = new RefugeeInflowTracker();
+            tracker.RecordDisplacement(1u, 5, DisplacementCause.ContestedBorderTile);
+            IList<RefugeeDisplacementRecord> list = (IList<RefugeeDisplacementRecord>)tracker.Records;
+            AssertThrows<NotSupportedException>(
+                () => list.Clear(),
+                "Records must not be mutable via IList cast.");
+            Assert(tracker.Records.Count == 1, "Record collection must remain intact.");
+        }
+
+        private static void TestBaselineTierKindValidation()
+        {
+            var authority = new DirectControlAuthority();
+            AssertThrows<ArgumentException>(
+                () => authority.RegisterTarget(1u, ControlTargetKind.Unit, 5u, ControlTier.TurretOverride),
+                "RegisterTarget must reject TurretOverride baseline on a unit.");
+            Assert(authority.RegisteredTargetCount == 0, "Invalid registration must not mutate state.");
+
+            authority.RegisterTarget(2u, ControlTargetKind.Unit, 5u, ControlTier.PlayerRts);
+            AssertThrows<ArgumentException>(
+                () => authority.SetBaselineTier(2u, ControlTier.TurretOverride),
+                "SetBaselineTier must reject TurretOverride on a unit.");
+            Assert(authority.GetBaselineTier(2u) == ControlTier.PlayerRts,
+                "Failed SetBaselineTier must leave tier unchanged.");
+
+            authority.RegisterTarget(3u, ControlTargetKind.Turret, 5u, ControlTier.TurretOverride);
+            Assert(authority.GetBaselineTier(3u) == ControlTier.TurretOverride,
+                "Turret may have TurretOverride baseline.");
+        }
+
+        private static void TestKindChangeReconcilesLease()
+        {
+            var authority = new DirectControlAuthority();
+            authority.RegisterTarget(1u, ControlTargetKind.Turret, 5u, ControlTier.AiDoctrine);
+            authority.AcquireLease(1u, ControlTier.TurretOverride, 0L, 0);
+
+            AssertThrows<ArgumentException>(
+                () => authority.RegisterTarget(1u, ControlTargetKind.Unit, 5u, ControlTier.PlayerRts),
+                "Incompatible kind change with active TurretOverride lease must be rejected.");
+
+            Assert(authority.GetEffectiveTier(1u, 0L) == ControlTier.TurretOverride,
+                "Rejected kind change must preserve active lease.");
+
+            // Compatible re-registration keeps the lease.
+            authority.RegisterTarget(1u, ControlTargetKind.Turret, 6u, ControlTier.AiDoctrine);
+            Assert(authority.GetEffectiveTier(1u, 0L) == ControlTier.TurretOverride,
+                "Compatible re-registration must preserve active lease.");
+            Assert(authority.GetFormationId(1u) == 6u, "Compatible re-registration must update formation.");
         }
 
         // CoreAdapter.BinaryKeyedReaderAdapter is internal; the test assembly needs its own

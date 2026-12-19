@@ -239,18 +239,18 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
             SkillTraits.ClampBp(baseBp, nameof(baseBp));
             ulong state = Seed ^ ((ulong)(uint)MutationSaltBp * 0xA24BAED4963EE407UL) ^ (ulong)(uint)baseBp;
             int delta = SplitMix64.NextSignedDeltaBp(ref state, maxDeltaBp);
-            int mutated = baseBp + delta;
+            long mutated = (long)baseBp + delta;
             if (mutated < 0)
             {
                 return 0;
             }
 
-            if (mutated > 10000)
+            if (mutated > 10000L)
             {
                 return 10000;
             }
 
-            return mutated;
+            return (int)mutated;
         }
     }
 
@@ -486,6 +486,7 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
 
                 var overlay = new WorldBoxTraitsOverlay();
                 int polityCount = root.GetInt32("polity_count", 0);
+                ValidateEncodedCount(polityCount, "polity_count");
                 for (int p = 0; p < polityCount; p++)
                 {
                     string polityKey = "p_" + p.ToString(CultureInfo.InvariantCulture);
@@ -501,6 +502,7 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
 
                     uint polityId = pBlock.GetUInt32("polity_id", 0u);
                     int unitCount = pBlock.GetInt32("unit_count", 0);
+                    ValidateEncodedCount(unitCount, "unit_count");
                     for (int u = 0; u < unitCount; u++)
                     {
                         string unitKey = "u_" + u.ToString(CultureInfo.InvariantCulture);
@@ -516,6 +518,7 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
 
                         uint unitId = uBlock.GetUInt32("unit_id", 0u);
                         int versionCount = uBlock.GetInt32("version_count", 0);
+                        ValidateEncodedCount(versionCount, "version_count");
                         for (int v = 0; v < versionCount; v++)
                         {
                             string versionKey = "v_" + v.ToString(CultureInfo.InvariantCulture);
@@ -535,7 +538,9 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
                     }
                 }
 
-                int expectedCount = root.GetInt32("record_count", overlay.RecordCount);
+                int expectedCount = root.Contains("record_count")
+                    ? root.GetInt32("record_count", overlay.RecordCount)
+                    : overlay.RecordCount;
                 if (expectedCount != overlay.RecordCount)
                 {
                     throw new InvalidDataException(
@@ -544,6 +549,16 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
                 }
 
                 return overlay;
+            }
+        }
+
+        private static void ValidateEncodedCount(int count, string key)
+        {
+            if (count < 0 || count > CivisConstants.MaxFieldsPerBlock)
+            {
+                throw new InvalidDataException(
+                    "Traits overlay " + key + " out of range: " + count.ToString(CultureInfo.InvariantCulture)
+                    + " (expected 0.." + CivisConstants.MaxFieldsPerBlock.ToString(CultureInfo.InvariantCulture) + ").");
             }
         }
 
@@ -557,6 +572,7 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
             };
 
             int polityCount = root.GetInt32("polity_count", 0);
+            ValidateEncodedCount(polityCount, "polity_count");
             for (int p = 0; p < polityCount; p++)
             {
                 allowed.Add("p_" + p.ToString(CultureInfo.InvariantCulture));
@@ -672,6 +688,13 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
         private static UnitTraitRecord ReadRecord(uint polityId, uint unitId, KeyedBlockReader block)
         {
             int traitSetVersion = block.GetInt32("trait_set_version", 0);
+            if (traitSetVersion <= 0)
+            {
+                throw new InvalidDataException(
+                    "Missing or invalid trait_set_version in trait record (expected positive). Got "
+                    + traitSetVersion.ToString(CultureInfo.InvariantCulture) + ".");
+            }
+
             var record = new UnitTraitRecord
             {
                 Key = new TraitKey(polityId, unitId, traitSetVersion)

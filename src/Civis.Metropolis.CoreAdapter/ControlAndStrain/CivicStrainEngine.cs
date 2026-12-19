@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 
 namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
 {
@@ -45,16 +46,22 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
     {
         private readonly SortedDictionary<uint, PowerDistrictState> _districts =
             new SortedDictionary<uint, PowerDistrictState>();
+        private readonly ReadOnlyDictionary<uint, PowerDistrictState> _districtsView;
         private readonly List<uint> _rotationOrder = new List<uint>();
         private int _rotationCursor;
 
+        public PowerGridState()
+        {
+            _districtsView = new ReadOnlyDictionary<uint, PowerDistrictState>(_districts);
+        }
+
         public int CapacityMw { get; private set; }
-        public int TotalDemandMw { get; private set; }
-        public int TotalAllocatedMw { get; private set; }
-        public int DeficitMw { get { return TotalDemandMw > CapacityMw ? TotalDemandMw - CapacityMw : 0; } }
+        public long TotalDemandMw { get; private set; }
+        public long TotalAllocatedMw { get; private set; }
+        public long DeficitMw { get { return TotalDemandMw > CapacityMw ? TotalDemandMw - CapacityMw : 0L; } }
         public int BlackedOutDistrictCount { get; private set; }
         public int RotationCursor { get { return _rotationCursor; } }
-        public IReadOnlyDictionary<uint, PowerDistrictState> Districts { get { return _districts; } }
+        public IReadOnlyDictionary<uint, PowerDistrictState> Districts { get { return _districtsView; } }
 
         public void SetCapacityMw(int capacityMw)
         {
@@ -75,6 +82,13 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
                 _districts[districtId] = district;
                 _rotationOrder.Add(districtId);
                 _rotationOrder.Sort();
+
+                // Preserve the district the cursor pointed at by ID, not by index.
+                if (_rotationOrder.Count > 1 && _rotationCursor > 0 && _rotationCursor < _rotationOrder.Count - 1)
+                {
+                    // Insertion shifted the previous next district one index later; keep pointing at it.
+                    _rotationCursor++;
+                }
             }
             else
             {
@@ -84,6 +98,15 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
 
         public bool RemoveDistrict(uint districtId)
         {
+            // Capture the next district by ID before removal so a stale index cannot skip it.
+            uint nextDistrictId = 0u;
+            bool hadNext = _rotationOrder.Count > 0;
+            if (hadNext)
+            {
+                int index = _rotationCursor % _rotationOrder.Count;
+                nextDistrictId = _rotationOrder[index];
+            }
+
             bool removed = _districts.Remove(districtId);
             if (removed)
             {
@@ -92,9 +115,37 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
                 {
                     _rotationCursor = 0;
                 }
-                else if (_rotationCursor >= _rotationOrder.Count)
+                else
                 {
-                    _rotationCursor = _rotationCursor % _rotationOrder.Count;
+                    if (hadNext)
+                    {
+                        int nextIndex = _rotationOrder.IndexOf(nextDistrictId);
+                        if (nextIndex >= 0)
+                        {
+                            _rotationCursor = nextIndex;
+                        }
+                        else if (districtId == nextDistrictId)
+                        {
+                            // The next district was removed; advance to its successor in ID order.
+                            _rotationCursor = 0;
+                            for (int i = 0; i < _rotationOrder.Count; i++)
+                            {
+                                if (_rotationOrder[i] > districtId)
+                                {
+                                    _rotationCursor = i;
+                                    break;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            _rotationCursor = _rotationCursor % _rotationOrder.Count;
+                        }
+                    }
+                    else
+                    {
+                        _rotationCursor = 0;
+                    }
                 }
             }
 
@@ -103,12 +154,13 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
 
         /// <summary>
         /// Rebalances allocations. When deficit exists, sheds whole districts in rolling order
-        /// until remaining demand fits capacity. The rotation cursor advances by the number of
-        /// shed districts so blackouts roll across ticks.
+        /// until remaining demand fits capacity. The rotation cursor advances past every
+        /// district considered (including skipped zero-demand districts) so blackouts roll
+        /// across ticks.
         /// </summary>
         public void Rebalance()
         {
-            TotalDemandMw = 0;
+            TotalDemandMw = 0L;
             foreach (KeyValuePair<uint, PowerDistrictState> pair in _districts)
             {
                 TotalDemandMw += pair.Value.DemandMw;
@@ -125,14 +177,14 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
                 return;
             }
 
-            int deficit = TotalDemandMw - CapacityMw;
-            if (deficit <= 0)
+            long deficit = TotalDemandMw - CapacityMw;
+            if (deficit <= 0L)
             {
                 _rotationCursor = _rotationCursor % _rotationOrder.Count;
                 return;
             }
 
-            int shedMw = 0;
+            long shedMw = 0L;
             int visited = 0;
             int cursor = _rotationCursor % _rotationOrder.Count;
 
@@ -155,9 +207,9 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
             // Advance cursor past the districts considered this rebalance so the next tick rolls.
             _rotationCursor = cursor;
             TotalAllocatedMw = TotalDemandMw - shedMw;
-            if (TotalAllocatedMw < 0)
+            if (TotalAllocatedMw < 0L)
             {
-                TotalAllocatedMw = 0;
+                TotalAllocatedMw = 0L;
             }
         }
     }
@@ -201,19 +253,30 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
             PeriodsRemaining = maturityPeriods;
         }
 
-        internal long AccrueInterest()
+        /// <summary>
+        /// Computes (value * factor) / divisor with truncation without overflowing the
+        /// intermediate product. All values are non-negative and divisor is positive.
+        /// </summary>
+        internal static long QuotientAndRemainderProduct(long value, long factor, long divisor)
+        {
+            long quotient = value / divisor;
+            long remainder = value % divisor;
+            long part1 = checked(quotient * factor);
+            long part2 = (remainder * factor) / divisor;
+            return checked(part1 + part2);
+        }
+
+        internal long AccrueInterestPreview()
         {
             if (OutstandingPrincipalMinor <= 0L || RateBpPerPeriod <= 0)
             {
                 return 0L;
             }
 
-            long interest = (OutstandingPrincipalMinor * RateBpPerPeriod) / 10000L;
-            AccruedInterestMinor = checked(AccruedInterestMinor + interest);
-            return interest;
+            return QuotientAndRemainderProduct(OutstandingPrincipalMinor, RateBpPerPeriod, 10000L);
         }
 
-        internal void Service(long budgetMinor, out long interestPaid, out long principalPaid)
+        internal void ServicePreview(long budgetMinor, long previewedInterest, out long interestPaid, out long principalPaid)
         {
             interestPaid = 0L;
             principalPaid = 0L;
@@ -223,13 +286,12 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
             }
 
             long remaining = budgetMinor;
-            long payInterest = AccruedInterestMinor;
+            long payInterest = checked(AccruedInterestMinor + previewedInterest);
             if (payInterest > remaining)
             {
                 payInterest = remaining;
             }
 
-            AccruedInterestMinor -= payInterest;
             remaining -= payInterest;
             interestPaid = payInterest;
 
@@ -254,10 +316,14 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
                 duePrincipal = remaining;
             }
 
-            OutstandingPrincipalMinor -= duePrincipal;
             principalPaid = duePrincipal;
+        }
 
-            if (PeriodsRemaining > 0)
+        internal void CommitService(long interestAccrued, long interestPaid, long principalPaid)
+        {
+            AccruedInterestMinor = checked(AccruedInterestMinor + interestAccrued - interestPaid);
+            OutstandingPrincipalMinor -= principalPaid;
+            if (principalPaid > 0L && PeriodsRemaining > 0)
             {
                 PeriodsRemaining--;
             }
@@ -297,11 +363,15 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
 
         public EmergencyBond Issue(long principalMinor, int rateBpPerPeriod, int maturityPeriods)
         {
-            uint bondId = _nextBondId++;
+            uint bondId = _nextBondId;
             var bond = new EmergencyBond(bondId, principalMinor, rateBpPerPeriod, maturityPeriods);
-            _bonds[bondId] = bond;
-            IssuedPrincipalMinor = checked(IssuedPrincipalMinor + principalMinor);
-            OutstandingPrincipalMinor = checked(OutstandingPrincipalMinor + principalMinor);
+            long newIssued = checked(IssuedPrincipalMinor + principalMinor);
+            long newOutstanding = checked(OutstandingPrincipalMinor + principalMinor);
+
+            _bonds.Add(bondId, bond);
+            _nextBondId = checked(bondId + 1u);
+            IssuedPrincipalMinor = newIssued;
+            OutstandingPrincipalMinor = newOutstanding;
             return bond;
         }
 
@@ -318,6 +388,8 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
             long principalPaid = 0L;
             int serviced = 0;
 
+            // Stage every per-bond change; commit only after all totals validate.
+            var staged = new List<Action>();
             foreach (KeyValuePair<uint, EmergencyBond> pair in _bonds)
             {
                 EmergencyBond bond = pair.Value;
@@ -326,27 +398,44 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
                     continue;
                 }
 
-                interestAccrued = checked(interestAccrued + bond.AccrueInterest());
-                bond.Service(budget, out long iPaid, out long pPaid);
-                interestPaid = checked(interestPaid + iPaid);
-                principalPaid = checked(principalPaid + pPaid);
-                budget -= (iPaid + pPaid);
-                if (budget < 0L)
+                long bondInterest = bond.AccrueInterestPreview();
+                long stagedAccrued = checked(interestAccrued + bondInterest);
+                long localBudget = budget;
+                bond.ServicePreview(localBudget, bondInterest, out long iPaid, out long pPaid);
+                long stagedPaid = checked(interestPaid + iPaid);
+                long stagedPrincipal = checked(principalPaid + pPaid);
+                long stagedBudget = localBudget - (iPaid + pPaid);
+                if (stagedBudget < 0L)
                 {
-                    budget = 0L;
+                    stagedBudget = 0L;
                 }
 
+                interestAccrued = stagedAccrued;
+                interestPaid = stagedPaid;
+                principalPaid = stagedPrincipal;
+                budget = stagedBudget;
                 serviced++;
+                staged.Add(() => bond.CommitService(bondInterest, iPaid, pPaid));
             }
 
-            InterestAccruedMinor = checked(InterestAccruedMinor + interestAccrued);
-            InterestPaidMinor = checked(InterestPaidMinor + interestPaid);
-            RedeemedPrincipalMinor = checked(RedeemedPrincipalMinor + principalPaid);
-            OutstandingPrincipalMinor = checked(OutstandingPrincipalMinor - principalPaid);
-            if (OutstandingPrincipalMinor < 0L)
+            long newInterestAccrued = checked(InterestAccruedMinor + interestAccrued);
+            long newInterestPaid = checked(InterestPaidMinor + interestPaid);
+            long newRedeemed = checked(RedeemedPrincipalMinor + principalPaid);
+            long newOutstanding = checked(OutstandingPrincipalMinor - principalPaid);
+            if (newOutstanding < 0L)
             {
                 throw new InvalidOperationException("Bond ledger conservation violated: outstanding principal went negative.");
             }
+
+            for (int i = 0; i < staged.Count; i++)
+            {
+                staged[i]();
+            }
+
+            InterestAccruedMinor = newInterestAccrued;
+            InterestPaidMinor = newInterestPaid;
+            RedeemedPrincipalMinor = newRedeemed;
+            OutstandingPrincipalMinor = newOutstanding;
 
             return new DebtServiceResult(serviced, interestAccrued, interestPaid, principalPaid, budget);
         }
@@ -478,11 +567,11 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
         public int TotalHoused { get; private set; }
         public int TotalStranded { get; private set; }
         public int Pending { get; private set; }
-        public int TotalHousingCapacity
+        public long TotalHousingCapacity
         {
             get
             {
-                int sum = 0;
+                long sum = 0L;
                 foreach (KeyValuePair<uint, SafeHousingSite> pair in _housing)
                 {
                     sum += pair.Value.Capacity;
@@ -492,11 +581,11 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
             }
         }
 
-        public int TotalHousingOccupied
+        public long TotalHousingOccupied
         {
             get
             {
-                int sum = 0;
+                long sum = 0L;
                 foreach (KeyValuePair<uint, SafeHousingSite> pair in _housing)
                 {
                     sum += pair.Value.Occupied;
@@ -506,7 +595,14 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
             }
         }
 
-        public IReadOnlyList<RefugeeDisplacementRecord> Records { get { return _records; } }
+        private readonly ReadOnlyCollection<RefugeeDisplacementRecord> _recordsView;
+
+        public RefugeeInflowTracker()
+        {
+            _recordsView = new ReadOnlyCollection<RefugeeDisplacementRecord>(_records);
+        }
+
+        public IReadOnlyList<RefugeeDisplacementRecord> Records { get { return _recordsView; } }
 
         public void RegisterOrUpdateHousing(uint housingId, int capacity)
         {
@@ -544,9 +640,18 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
                 return;
             }
 
-            _records.Add(new RefugeeDisplacementRecord(sourceTileId, cause, population));
-            TotalDisplaced = checked(TotalDisplaced + population);
-            Pending = checked(Pending + population);
+            long newDisplaced = (long)TotalDisplaced + population;
+            long newPending = (long)Pending + population;
+            if (newDisplaced > int.MaxValue || newPending > int.MaxValue)
+            {
+                throw new OverflowException("Refugee displacement total would exceed int range.");
+            }
+
+            var record = new RefugeeDisplacementRecord(sourceTileId, cause, population);
+
+            _records.Add(record);
+            TotalDisplaced = (int)newDisplaced;
+            Pending = (int)newPending;
         }
 
         /// <summary>
@@ -619,23 +724,27 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
         }
 
         /// <summary>
-        /// Applies strain inputs (each 0..10000 bp). Exhaustion rises by a weighted integer average
-        /// of incoming strain and existing exhaustion; result clamped to 0..10000.
-        /// Weights: casualty 40%, blackout 30%, tax 30%.
+        /// Applies strain inputs (each 0..10000 bp). The weighted incoming strain determines the
+        /// fraction of remaining exhaustion headroom added (integer truncation). Weights:
+        /// casualty 40%, blackout 30%, tax 30%. Out-of-range inputs are rejected before any
+        /// stored state changes.
         /// </summary>
         public int ApplyStrain(int casualtyBp, int blackoutBp, int taxStrainBp)
         {
-            CasualtyStrainBp = ClampBp(casualtyBp, nameof(casualtyBp));
-            BlackoutStrainBp = ClampBp(blackoutBp, nameof(blackoutBp));
-            TaxStrainBp = ClampBp(taxStrainBp, nameof(taxStrainBp));
+            int casualty = ClampBp(casualtyBp, nameof(casualtyBp));
+            int blackout = ClampBp(blackoutBp, nameof(blackoutBp));
+            int tax = ClampBp(taxStrainBp, nameof(taxStrainBp));
 
-            int incoming = (CasualtyStrainBp * 4000 + BlackoutStrainBp * 3000 + TaxStrainBp * 3000) / 10000;
+            int incoming = (casualty * 4000 + blackout * 3000 + tax * 3000) / 10000;
             int next = ExhaustionBp + ((incoming * (MaxBp - ExhaustionBp)) / MaxBp);
             if (next < ExhaustionBp && incoming > 0)
             {
                 next = ExhaustionBp + 1;
             }
 
+            CasualtyStrainBp = casualty;
+            BlackoutStrainBp = blackout;
+            TaxStrainBp = tax;
             ExhaustionBp = ClampBp(next, nameof(next));
             return ExhaustionBp;
         }
@@ -682,7 +791,7 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
 
         public int ComputeBlackoutStrainBp()
         {
-            if (PowerGrid.TotalDemandMw <= 0)
+            if (PowerGrid.TotalDemandMw <= 0L)
             {
                 return 0;
             }
