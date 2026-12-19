@@ -582,6 +582,9 @@ namespace Civis.Metropolis.Mod
                 mod.NativeBottomToolbar?.TickCensusCard();
                 mod.EconomyBridge?.PumpLotTelemetryBatch(256);
                 mod.WarfareBridge?.PumpWaterNavGridBake();
+
+                // 5. Opt-in smoke probe (CIVIS_SMOKE_TEST=1 only).
+                mod.TickSmokeProbe();
             }
             catch (Exception ex)
             {

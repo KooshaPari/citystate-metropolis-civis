@@ -57,6 +57,7 @@ namespace Civis.Metropolis.Mod
         public int StructureCount { get; private set; }
         public int ArsenalUnitCount { get; private set; }
         public int ActivePatrolCount => _patrols.ActiveCount;
+        public int CheckpointCount => _tolls?.Checkpoints?.Count ?? 0;
         public bool DelegationHatEnabled => _controller != null && _controller.SandboxSettings != null
             && _controller.SandboxSettings.Delegation != DelegationMask.Manual;
         public long TotalTollRevenueMinor { get; private set; }

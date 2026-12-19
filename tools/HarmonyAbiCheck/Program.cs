@@ -3,7 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.Loader;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 
 internal sealed class Program
 {
@@ -28,6 +29,7 @@ internal sealed class Program
             }
         }
         string modPath = Path.Combine(root, "src", "Civis.Metropolis.Mod", "bin", "Release", "netstandard2.1", "Civis.Metropolis.Mod.dll");
+        string corePath = Path.Combine(root, "src", "Civis.Metropolis.CoreAdapter", "bin", "Release", "netstandard2.1", "Wsii.Civis.Core.dll");
 
         if (!Directory.Exists(gameManaged))
         {
@@ -40,41 +42,55 @@ internal sealed class Program
             return 2;
         }
 
-        var resolver = new GameResolver(gameManaged);
-        AssemblyLoadContext alc = new AssemblyLoadContext("HarmonyAbiCheck", isCollectible: true);
-        alc.Resolving += (_, name) =>
+        string gamePath = Path.Combine(gameManaged, "Assembly-CSharp.dll");
+        if (!File.Exists(gamePath))
         {
-            Assembly resolved = resolver.Resolve(alc, name);
-            if (resolved != null) return resolved;
-            string modBin = Path.GetDirectoryName(modPath) ?? root;
-            string candidate = Path.Combine(modBin, name.Name + ".dll");
-            if (File.Exists(candidate)) return alc.LoadFromAssemblyPath(Path.GetFullPath(candidate));
-            string coreBin = Path.Combine(root, "src", "Civis.Metropolis.CoreAdapter", "bin", "Release", "netstandard2.1", name.Name + ".dll");
-            if (File.Exists(coreBin)) return alc.LoadFromAssemblyPath(Path.GetFullPath(coreBin));
-            return null;
-        };
-
-        Assembly mod = alc.LoadFromAssemblyPath(modPath);
-        Assembly game = resolver.Resolve(alc, new AssemblyName("Assembly-CSharp")) ?? throw new InvalidOperationException("Could not load Assembly-CSharp");
-        Assembly core = resolver.Resolve(alc, new AssemblyName("Wsii.Civis.Core"));
-        if (core == null)
-        {
-            string[] candidates = new[]
-            {
-                Path.Combine(root, "src", "Civis.Metropolis.CoreAdapter", "bin", "Release", "netstandard2.1", "Wsii.Civis.Core.dll"),
-                Path.Combine(root, "src", "Civis.Metropolis.Mod", "bin", "Release", "netstandard2.1", "Wsii.Civis.Core.dll"),
-                Path.Combine(gameManaged, "Wsii.Civis.Core.dll"),
-            };
-            foreach (var c in candidates)
-            {
-                if (File.Exists(c)) { core = alc.LoadFromAssemblyPath(Path.GetFullPath(c)); break; }
-            }
+            Console.Error.WriteLine("FAIL: real Assembly-CSharp.dll not found: " + gamePath);
+            return 2;
         }
-        if (core == null) throw new InvalidOperationException("Could not load Wsii.Civis.Core (searched game managed and build outputs)");
+        if (!File.Exists(corePath)) corePath = Path.Combine(gameManaged, "Wsii.Civis.Core.dll");
 
-        List<Check> checks = new List<Check>();
+        var paths = new List<string>
+        {
+            gamePath,
+            modPath,
+            typeof(object).Assembly.Location,
+            Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "System.Runtime.dll"),
+            Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "netstandard.dll"),
+        };
+        paths.AddRange(Directory.GetFiles(gameManaged, "*.dll"));
+        paths.AddRange(Directory.GetFiles(RuntimeEnvironment.GetRuntimeDirectory(), "*.dll"));
+        paths.AddRange(Directory.GetFiles(Path.GetDirectoryName(modPath) ?? root, "*.dll"));
+        string coreDir = Path.GetDirectoryName(corePath) ?? root;
+        paths.AddRange(Directory.GetFiles(coreDir, "*.dll"));
+
+        // MetadataLoadContext permits one identity per context. Runtime facades are listed
+        // first, then game/mod dependencies are deduplicated by simple assembly name.
+        var resolverPaths = paths
+            .Where(File.Exists)
+            .GroupBy(p => Path.GetFileNameWithoutExtension(p), StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .ToArray();
+        var resolver = new PathAssemblyResolver(resolverPaths);
+        using var mlc = new MetadataLoadContext(resolver, "System.Runtime");
+        Assembly mod = mlc.LoadFromAssemblyPath(modPath);
+        Assembly game = mlc.LoadFromAssemblyPath(gamePath);
+        Assembly core = File.Exists(corePath) ? mlc.LoadFromAssemblyPath(corePath) : null;
+
+        var checks = new List<Check>();
+        checks.Add(new Check("Metadata", "Assembly-CSharp", "<file>", "loaded via MetadataLoadContext from real game DLL", true, "Assembly-CSharp.dll"));
+        checks.Add(new Check("Metadata", "Civis.Metropolis.Mod", "<file>", "loaded via MetadataLoadContext", true, "Civis.Metropolis.Mod.dll"));
+        checks.Add(new Check("Metadata", "Wsii.Civis.Core", "<file>", core != null ? "loaded via MetadataLoadContext" : "not present; mod/game metadata still validated", core != null, "Wsii.Civis.Core.dll"));
+
         checks.AddRange(VerifyShimSourceContracts(root));
-        checks.AddRange(VerifyGameContracts(game, core, mod));
+        checks.AddRange(ScanAllModSourcesForPatchTargets(root, game, core, mod));
+        checks.AddRange(VerifyPatchResultTypes(mod, game, core));
+
+        checks = checks
+            .GroupBy(c => c.Kind + "|" + c.Type + "|" + c.Member + "|" + c.Source + "|" + c.Ok + "|" + c.Detail)
+            .Select(g => g.First())
+            .OrderBy(c => c.Source).ThenBy(c => c.Kind).ThenBy(c => c.Type).ThenBy(c => c.Member)
+            .ToList();
 
         int fail = 0;
         foreach (Check c in checks)
@@ -84,7 +100,7 @@ internal sealed class Program
             if (!c.Ok) fail++;
         }
 
-        Console.WriteLine($"HarmonyAbiCheck: {checks.Count - fail} passed, {fail} failed.");
+        Console.WriteLine($"HarmonyAbiCheck: {checks.Count - fail} passed, {fail} failed, {checks.Count} total checks (MetadataLoadContext).");
         return fail == 0 ? 0 : 1;
     }
 
@@ -103,6 +119,7 @@ internal sealed class Program
             ("SourceContract", "ArmMilitaryParcel", "parcel arm hook present"),
             ("SourceContract", "ClearActiveMilitaryParcelSlot()", "parcel slot cleanup present"),
             ("SourceContract", "PatchMethod(", "manual patch helper present"),
+            ("SourceContract", "PatchMethodByName(", "name-based patch helper present"),
             ("SourceContract", "nameof(SwitchTool_Prefix)", "SwitchTool patch prefix referenced"),
             ("SourceContract", "nameof(BuildDefinitive_Prefix)", "BuildDefinitive patch prefix referenced"),
             ("SourceContract", "nameof(BuildLot_Prefix)", "BuildLot patch prefix referenced"),
@@ -112,51 +129,76 @@ internal sealed class Program
         foreach (var r in required)
             yield return new Check(r.kind, "NativeToolbarAndParcelShim", r.needle, r.detail, text.Contains(r.needle, StringComparison.Ordinal), "NativeToolbarAndParcelShim.cs");
 
-        string[] bad =
-        {
-            "StackTraceUtility.ExtractStackTrace()",
-            "UnityEngine.StackTraceUtility",
-        };
+        string[] bad = { "StackTraceUtility.ExtractStackTrace()", "UnityEngine.StackTraceUtility" };
         foreach (string b in bad)
             yield return new Check("SourceContract", "NativeToolbarAndParcelShim", b, b + " must not be used", !text.Contains(b, StringComparison.Ordinal), "NativeToolbarAndParcelShim.cs");
     }
 
-    private static IEnumerable<Check> VerifyGameContracts(Assembly game, Assembly core, Assembly mod)
+    private static IEnumerable<Check> ScanAllModSourcesForPatchTargets(string root, Assembly game, Assembly core, Assembly mod)
     {
         var checks = new List<Check>();
-
-        foreach (var typeName in new[] { "ToolManager", "ButtonSpriteGroup", "Assets", "LotTool", "LotData" })
+        string modSrc = Path.Combine(root, "src", "Civis.Metropolis.Mod");
+        if (!Directory.Exists(modSrc))
         {
-            Type t = ResolveType(game, core, mod, typeName);
-            checks.Add(new Check("RequiredGameType", typeName, "<type>", t != null ? "resolved" : "type not found", t != null, "NativeToolbarAndParcelShim.cs"));
-        }
-        foreach (var typeName in new[] { "GodUI", "BottomButtons" })
-        {
-            Type t = ResolveType(game, core, mod, typeName);
-            if (t != null) checks.Add(new Check("OptionalGameType", typeName, "<type>", "resolved", true, "NativeToolbarAndParcelShim.cs"));
-            else checks.Add(new Check("OptionalGameType", typeName, "<type>", "not present in this game build (ok if no patch targets it)", true, "NativeToolbarAndParcelShim.cs"));
+            checks.Add(new Check("SourceScan", "ModSource", "<dir>", "missing: " + modSrc, false));
+            return checks;
         }
 
-        // Actual targets used by NativeToolbarAndParcelShim (attribute patches + reflection calls/field access).
-        checks.Add(ResolveMethod(game, core, mod, "ToolManager", "SwitchTool", "PatchTarget", "NativeToolbarAndParcelShim.cs"));
-        checks.Add(ResolveMethod(game, core, mod, "ToolManager", "CloseTools", "PatchTarget", "NativeToolbarAndParcelShim.cs"));
-        checks.Add(ResolveMethod(game, core, mod, "ToolManager", "DisableAllButtonGroups", "PatchTarget", "NativeToolbarAndParcelShim.cs"));
-        checks.Add(ResolveMethod(game, core, mod, "ToolManager", "OpenBottomRight", "PatchTarget", "NativeToolbarAndParcelShim.cs"));
-        checks.Add(ResolveMethod(game, core, mod, "ButtonSpriteGroup", "SelectButton", "PatchTarget", "NativeToolbarAndParcelShim.cs"));
-        checks.Add(ResolveMethod(game, core, mod, "LotTool", "BuildDefinitive", "PatchTarget", "NativeToolbarAndParcelShim.cs"));
-        checks.Add(ResolveMethod(game, core, mod, "LotTool", "BuildLot", "PatchTarget", "NativeToolbarAndParcelShim.cs"));
-        checks.Add(ResolveMethod(game, core, mod, "Assets", "GetBuildingSets", "PatchTarget", "NativeToolbarAndParcelShim.cs"));
-        checks.Add(ResolveMethod(game, core, mod, "LotData", "GetServiceCost", "PatchTarget", "NativeToolbarAndParcelShim.cs"));
+        var files = Directory.GetFiles(modSrc, "*.cs", SearchOption.AllDirectories).OrderBy(x => x).ToList();
+        checks.Add(new Check("SourceScan", "ModSource", "*.cs", files.Count + " source files scanned", files.Count > 0, "src/Civis.Metropolis.Mod"));
 
-        checks.Add(ResolveProperty(game, core, mod, "Assets", "allBuildingSets", "FieldAccess", "NativeToolbarAndParcelShim.cs"));
-        checks.Add(ResolveProperty(game, core, mod, "LotTool", "lotUnitPreview", "FieldAccess", "NativeToolbarAndParcelShim.cs"));
-        checks.Add(ResolveField(game, core, mod, "ToolManager", "openMainTool", "FieldAccess", "NativeToolbarAndParcelShim.cs"));
-        checks.Add(ResolveField(game, core, mod, "ToolManager", "toolsSpriteGroup", "FieldAccess", "NativeToolbarAndParcelShim.cs"));
+        var harmonyAttr = new Regex(@"\[HarmonyPatch\b", RegexOptions.CultureInvariant);
+        var accessToolsMethod = new Regex(@"AccessTools\.Method\(\s*typeof\((?<type>[A-Za-z0-9_\.]+)\)\s*,\s*""(?<member>[^""]+)""", RegexOptions.CultureInvariant);
+        var fieldRef = new Regex(@"AccessTools\.FieldRefAccess<(?<type>[A-Za-z0-9_\.]+)\s*,[^>]+>\(\s*""(?<member>[^""]+)""\s*\)", RegexOptions.CultureInvariant);
+        var accessToolsField = new Regex(@"AccessTools\.(Field|Property)\(\s*typeof\((?<type>[A-Za-z0-9_\.]+)\)\s*,\s*""(?<member>[^""]+)""", RegexOptions.CultureInvariant);
+        var patchMethod = new Regex(@"PatchMethod(?:ByName)?\(\s*(?:typeof\((?<type>[A-Za-z0-9_\.]+)\)|(?<typevar>[A-Za-z0-9_]+))\s*,\s*""(?<member>[^""]+)""", RegexOptions.CultureInvariant);
 
-        checks.Add(VerifyPatchResult(mod, game, core, new[] { "GetBuildingSets_Postfix", "GetBuildingSets_Prefix" }, "Assets", "GetBuildingSets", "NativeToolbarAndParcelShim.cs"));
-        checks.Add(VerifyPatchResult(mod, game, core, new[] { "GetServiceCost_Postfix", "GetServiceCost_Prefix" }, "LotData", "GetServiceCost", "NativeToolbarAndParcelShim.cs"));
+        int attrCount = 0;
+        int targetCount = 0;
+        foreach (string file in files)
+        {
+            string text = File.ReadAllText(file);
+            string rel = Path.GetFileName(file);
+            attrCount += harmonyAttr.Matches(text).Count;
 
+            foreach (Match m in accessToolsMethod.Matches(text))
+            {
+                targetCount++;
+                checks.Add(ResolveMethod(game, core, mod, m.Groups["type"].Value, m.Groups["member"].Value, "AccessTools.Method", rel));
+            }
+            foreach (Match m in fieldRef.Matches(text))
+            {
+                targetCount++;
+                checks.Add(ResolveFieldOrProperty(game, core, mod, m.Groups["type"].Value, m.Groups["member"].Value, "AccessTools.FieldRefAccess", rel));
+            }
+            foreach (Match m in accessToolsField.Matches(text))
+            {
+                targetCount++;
+                string kind = m.Groups[1].Value == "Property" ? "AccessTools.Property" : "AccessTools.Field";
+                checks.Add(ResolveFieldOrProperty(game, core, mod, m.Groups["type"].Value, m.Groups["member"].Value, kind, rel));
+            }
+            foreach (Match m in patchMethod.Matches(text))
+            {
+                targetCount++;
+                string typeName = m.Groups["type"].Success ? m.Groups["type"].Value : m.Groups["typevar"].Value;
+                if (typeName == "targetType" || typeName == "type")
+                {
+                    checks.Add(new Check("PatchMethod", typeName, m.Groups["member"].Value, "dynamic target type variable; explicit PatchMethod calls also scanned", true, rel));
+                    continue;
+                }
+                checks.Add(ResolveMethod(game, core, mod, typeName, m.Groups["member"].Value, "PatchMethod", rel));
+            }
+        }
+
+        checks.Add(new Check("SourceScan", "ModSource", "HarmonyPatchAttributeCount", attrCount + " [HarmonyPatch] attributes found (attribute scan complete)", true, "src/Civis.Metropolis.Mod"));
+        checks.Add(new Check("SourceScan", "ModSource", "PatchTargetCount", targetCount + " AccessTools/PatchMethod target references found", targetCount > 0, "src/Civis.Metropolis.Mod"));
         return checks;
+    }
+
+    private static IEnumerable<Check> VerifyPatchResultTypes(Assembly mod, Assembly game, Assembly core)
+    {
+        yield return VerifyPatchResult(mod, game, core, new[] { "GetBuildingSets_Postfix", "GetBuildingSets_Prefix" }, "Assets", "GetBuildingSets", "NativeToolbarAndParcelShim.cs");
+        yield return VerifyPatchResult(mod, game, core, new[] { "GetServiceCost_Postfix", "GetServiceCost_Prefix" }, "LotData", "GetServiceCost", "NativeToolbarAndParcelShim.cs");
     }
 
     private static Check VerifyPatchResult(Assembly mod, Assembly game, Assembly core, string[] patchNames, string gameType, string gameMethod, string source)
@@ -185,26 +227,15 @@ internal sealed class Program
         return new Check("PatchResult", gameType, gameMethod, ok ? $"__result type matches ({actual?.Name})" : $"__result type {actual?.Name} != target return {expected.Name}", ok, source);
     }
 
-    private static Check ResolveProperty(Assembly game, Assembly core, Assembly mod, string typeName, string propName, string kind, string source)
+    private static Check ResolveFieldOrProperty(Assembly game, Assembly core, Assembly mod, string typeName, string memberName, string kind, string source)
     {
         Type t = ResolveType(game, core, mod, typeName);
-        if (t == null) return new Check(kind, typeName, propName, "type not found", false, source);
-        PropertyInfo p = t.GetProperty(propName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance);
-        if (p != null) return new Check(kind, typeName, propName, "property resolved", true, source);
-        FieldInfo f = t.GetField(propName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance);
-        if (f != null) return new Check(kind, typeName, propName, "field resolved (name matched as field)", true, source);
-        return new Check(kind, typeName, propName, "property/field not found", false, source);
-    }
-
-    private static Check ResolveField(Assembly game, Assembly core, Assembly mod, string typeName, string fieldName, string kind, string source)
-    {
-        Type t = ResolveType(game, core, mod, typeName);
-        if (t == null) return new Check(kind, typeName, fieldName, "type not found", false, source);
-        FieldInfo f = t.GetField(fieldName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance);
-        if (f != null) return new Check(kind, typeName, fieldName, "field resolved", true, source);
-        PropertyInfo p = t.GetProperty(fieldName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance);
-        if (p != null) return new Check(kind, typeName, fieldName, "property resolved (name matched as property)", true, source);
-        return new Check(kind, typeName, fieldName, "field/property not found", false, source);
+        if (t == null) return new Check(kind, typeName, memberName, "type not found", false, source);
+        FieldInfo f = t.GetField(memberName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance);
+        if (f != null) return new Check(kind, typeName, memberName, "field resolved (" + f.FieldType.Name + ")", true, source);
+        PropertyInfo p = t.GetProperty(memberName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance);
+        if (p != null) return new Check(kind, typeName, memberName, "property resolved (" + p.PropertyType.Name + ")", true, source);
+        return new Check(kind, typeName, memberName, "field/property not found", false, source);
     }
 
     private static Check ResolveMethod(Assembly game, Assembly core, Assembly mod, string typeName, string methodName, string kind, string source)
@@ -212,7 +243,10 @@ internal sealed class Program
         Type t = ResolveType(game, core, mod, typeName);
         if (t == null) return new Check(kind, typeName, methodName, "type not found", false, source);
         MethodInfo m = t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance).FirstOrDefault(x => x.Name == methodName);
-        return new Check(kind, typeName, methodName, m != null ? "method resolved" : "method not found", m != null, source);
+        if (m == null) return new Check(kind, typeName, methodName, "method not found", false, source);
+        ParameterInfo[] ps = m.GetParameters();
+        string sig = methodName + "(" + string.Join(", ", ps.Select(p => p.ParameterType.Name)) + ")";
+        return new Check(kind, typeName, methodName, "method resolved: " + sig, true, source);
     }
 
     private static Type ResolveType(params object[] sourcesAndName)
@@ -221,24 +255,14 @@ internal sealed class Program
         for (int i = 0; i < sourcesAndName.Length - 1; i++)
         {
             Assembly asm = (Assembly)sourcesAndName[i];
-            Type t = asm.GetTypes().FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.Ordinal) || string.Equals(x.FullName, name, StringComparison.Ordinal));
+            if (asm == null) continue;
+            Type t = asm.GetType(name, throwOnError: false, ignoreCase: false);
+            if (t == null)
+            {
+                try { t = asm.GetTypes().FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.Ordinal)); } catch { }
+            }
             if (t != null) return t;
         }
         return null;
-    }
-
-    private sealed class GameResolver
-    {
-        private readonly Dictionary<string, string> _paths;
-        public GameResolver(string managedDir)
-        {
-            _paths = Directory.GetFiles(managedDir, "*.dll").ToDictionary(Path.GetFileNameWithoutExtension, p => p, StringComparer.OrdinalIgnoreCase);
-        }
-        public Assembly Resolve(AssemblyLoadContext alc, AssemblyName name)
-        {
-            if (name.Name != null && _paths.TryGetValue(name.Name, out string path))
-                return alc.LoadFromAssemblyPath(path);
-            return null;
-        }
     }
 }

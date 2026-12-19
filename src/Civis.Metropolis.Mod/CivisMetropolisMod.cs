@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -65,6 +65,7 @@ namespace Civis.Metropolis.Mod
         private CivisUrbanPersistenceState _loadedUrbanState;
         private string _loadedSaveFolder;
         private bool _loadedFromSaveFile;
+        private CivisSmokeProbe _smokeProbe;
 
         public override void OnLoad()
         {
@@ -336,6 +337,16 @@ namespace Civis.Metropolis.Mod
             DockedToolbar?.Refresh();
             DiplomacyDrawer?.Refresh();
 
+            if (CivisSmokeProbe.Enabled)
+            {
+                _smokeProbe = new CivisSmokeProbe(this);
+                Log(LogPrefix + "CIVIS_SMOKE_TEST=1 detected; deterministic smoke probe will run during play frames.");
+            }
+            else
+            {
+                _smokeProbe = null;
+            }
+
             string mode = _loadedFromSaveFile
                 ? "restored-from-civis-state"
                 : (loadedFromSave ? "fresh-attach-to-existing-save" : "new-city");
@@ -576,6 +587,16 @@ namespace Civis.Metropolis.Mod
             }
         }
 
+        internal void TickSmokeProbe()
+        {
+            if (_smokeProbe == null || _smokeProbe.IsCompleted)
+            {
+                return;
+            }
+
+            _smokeProbe.Tick();
+        }
+
         public void OnCivisToolOpened()
         {
             DockedToolbar?.SetOpen(true);
@@ -813,7 +834,7 @@ namespace Civis.Metropolis.Mod
             EconomyBridge?.MarkRoadGraphDirty();
         }
 
-        private void OnDayPassed()
+        internal void OnDayPassed()
         {
             if (Controller == null || !Controller.IsInitialized)
             {

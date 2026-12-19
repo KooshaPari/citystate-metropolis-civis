@@ -87,6 +87,8 @@ namespace Civis.Metropolis.Mod
         public CombinedArmsTickSummary LastCombatSummary { get; private set; }
         public bool WaterGridBaked => _waterBakeComplete;
         public int ActiveSmokeCount => _activeSmokeKeys.Count;
+        internal bool ConvoyMaterialReady => _convoyMat != null;
+        internal bool ShellMaterialReady => _shellMat != null;
 
         public void SetSitePlanner(IAiFacilitySitePlanner planner)
         {
