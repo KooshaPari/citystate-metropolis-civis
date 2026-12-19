@@ -190,8 +190,13 @@ namespace Civis.Metropolis.Mod
                 + " textures, " + AssetMaterialCount + " per-asset materials, fallbacks=" + FallbackCount + ".";
             if (createMaterials)
             {
-                report += " Bound PBR textures: " + BoundTextureCount + "/" + (RequiredCount * 3)
+                int bound = BoundTextureCount;
+                report += " Bound PBR textures: " + bound + "/" + (RequiredCount * 3)
                     + " across " + _assetMaterials.Count + " per-asset materials.";
+                if (bound != RequiredCount * 3)
+                {
+                    report += " PBR_BINDING_FAULT: expected " + (RequiredCount * 3) + " bound texture maps.";
+                }
             }
             if (FallbackCount == 0)
             {
@@ -202,7 +207,8 @@ namespace Civis.Metropolis.Mod
                 _mod.LogWarning(LogPrefix + report + " Names: " + string.Join(", ", _fallbacks));
             }
 
-            return LoadedMeshCount == RequiredCount && FallbackCount == 0;
+            bool pbrOk = !createMaterials || BoundTextureCount == RequiredCount * 3;
+            return LoadedMeshCount == RequiredCount && FallbackCount == 0 && pbrOk;
         }
 
         public Mesh GetMesh(string assetName)
@@ -414,7 +420,7 @@ namespace Civis.Metropolis.Mod
                     continue;
                 }
 
-                if (mat.GetTexture("_BaseColorMap") != null) count++;
+                if ((mat.GetTexture("_BaseColorMap") ?? mat.GetTexture("_AlbedoMap")) != null) count++;
                 if (mat.GetTexture("_NormalMap") != null) count++;
                 if (mat.GetTexture("_MaskMap") != null) count++;
             }
@@ -426,14 +432,18 @@ namespace Civis.Metropolis.Mod
         {
             Material mat = new Material(template) { name = name, enableInstancing = true };
 
-            // HDRP/Lit keywords and maps. Missing maps simply leave the keyword off.
+            // Game templates may be Better Lit/Lit, whose albedo property is _AlbedoMap.
+            // HDRP/Lit uses _BaseColorMap; support both so 51/51 is real, not a counter trick.
             Texture2D albedo = assetName == null ? null : GetTexture(assetName, "albedo");
             Texture2D normal = assetName == null ? null : GetTexture(assetName, "normal");
             Texture2D mask = assetName == null ? null : GetTexture(assetName, "mask");
-            SetTexture(mat, "_BaseColorMap", albedo);
+            if (!SetTexture(mat, "_BaseColorMap", albedo))
+            {
+                SetTexture(mat, "_AlbedoMap", albedo);
+            }
             SetTexture(mat, "_NormalMap", normal);
             SetTexture(mat, "_MaskMap", mask);
-            mat.SetColor("_BaseColor", tint);
+            SetColor(mat, "_BaseColor", tint);
             mat.SetFloat("_Metallic", 0.18f);
             mat.SetFloat("_Smoothness", 0.42f);
             SetKeyword(mat, "_NORMALMAP", normal != null);
@@ -449,11 +459,21 @@ namespace Civis.Metropolis.Mod
             return mat;
         }
 
-        private static void SetTexture(Material mat, string property, Texture texture)
+        private static bool SetTexture(Material mat, string property, Texture texture)
         {
             if (texture != null && mat.HasProperty(property))
             {
                 mat.SetTexture(property, texture);
+                return true;
+            }
+            return false;
+        }
+
+        private static void SetColor(Material mat, string property, Color color)
+        {
+            if (mat.HasProperty(property))
+            {
+                mat.SetColor(property, color);
             }
         }
 

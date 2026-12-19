@@ -21,12 +21,12 @@ namespace Civis.Metropolis.Mod
     }
 
     /// <summary>
-    /// Citystate Metropolis entry point for Civis Metropolis (Phase M1.5 â€” Playtest Feedback Upgrade:
+    /// Citystate Metropolis entry point for Civis Metropolis (Phase M1.5 - Playtest Feedback Upgrade:
     /// Native Docked UX, Sovereign Territory Build Gating, Physical Starter Camps & Autonomous AI).
     /// </summary>
     public sealed class CivisMetropolisMod : SGCodeMod
     {
-        public const string ModVersion = "0.7.0";
+        public const string ModVersion = "0.7.1";
         private const string LogPrefix = "[CivisMetropolis] ";
 
         public static CivisMetropolisMod Instance { get; private set; }
