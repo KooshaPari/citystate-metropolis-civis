@@ -921,7 +921,8 @@ namespace Civis.Metropolis.CoreAdapter
                         PostSpend(world, polity, growthCost, "ai_continuous_growth_ring");
                         summary.TotalSpendPostedMinor = checked(summary.TotalSpendPostedMinor + growthCost);
                         summary.BuildOrders.Add(growth);
-                        state.BuiltHqBlocks++;
+                        // EmitContinuousGrowthOrder already increments BuiltHqBlocks exactly once
+                        // on success. Incrementing here double-counted every mature ring.
                         summary.TreatiesSigned += EvaluateInterAiDiplomacy(world, polity, state, effectiveSettings);
                     }
                 }
@@ -1334,19 +1335,17 @@ namespace Civis.Metropolis.CoreAdapter
             }
         }
 
-        private static void AddBuildingIfUnderCap(
+        /// <summary>
+        /// PR #15: public for regression tests. Rejects overlapping candidates BEFORE
+        /// evicting the oldest building so invalid placements never destroy valid density.
+        /// </summary>
+        public static void AddBuildingIfUnderCap(
             SettlementBuildOrder order,
             PolitySettlementState state,
             PlannedBuildingPlacement candidate)
         {
-            if (state.BuiltBuildings.Count >= MaxBuildingsPerPolity)
-            {
-                // Continuous growth recycles the oldest district ring so a mature polity
-                // never freezes once the save-format building cap is reached.
-                state.BuiltBuildings.RemoveAt(0);
-            }
-
-            // Avoid overlapping any already-placed building within 13m
+            // PR #15: validate BEFORE eviction. The old order removed the oldest building
+            // first, so an overlapping/rejected candidate silently evicted a valid building.
             for (int i = 0; i < state.BuiltBuildings.Count; i++)
             {
                 PlannedBuildingPlacement existing = state.BuiltBuildings[i];
@@ -1356,6 +1355,13 @@ namespace Civis.Metropolis.CoreAdapter
                 {
                     return;
                 }
+            }
+
+            if (state.BuiltBuildings.Count >= MaxBuildingsPerPolity)
+            {
+                // Continuous growth recycles the oldest district ring only for a candidate
+                // that passed validation and is actually being placed.
+                state.BuiltBuildings.RemoveAt(0);
             }
 
             state.BuiltBuildings.Add(candidate);

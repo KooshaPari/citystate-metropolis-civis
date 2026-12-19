@@ -283,6 +283,28 @@ namespace Civis.Metropolis.CoreAdapter.Arsenal
             stock.Munitions = Math.Min(ReplenishmentCapPerResource, checked(stock.Munitions + munitions));
         }
 
+        /// <summary>
+        /// PR #15: credits exact backed amounts only. Host bridges use this when reconciling
+        /// with authoritative CivisLedger/inventory snapshots so replenishment can never mint
+        /// unbacked production stock. Negative values are ignored; caps still apply.
+        /// </summary>
+        public void ReplenishExact(string polityId, int steel, int fuel, int munitions)
+        {
+            PolityResourceStock stock = GetStock(polityId);
+            if (steel > 0)
+            {
+                stock.SteelParts = Math.Min(ReplenishmentCapPerResource, checked(stock.SteelParts + steel));
+            }
+            if (fuel > 0)
+            {
+                stock.Fuel = Math.Min(ReplenishmentCapPerResource, checked(stock.Fuel + fuel));
+            }
+            if (munitions > 0)
+            {
+                stock.Munitions = Math.Min(ReplenishmentCapPerResource, checked(stock.Munitions + munitions));
+            }
+        }
+
         public int GetActiveUnitCount(string polityId, ArsenalDomain domain)
         {
             if (_activeCounts.TryGetValue(polityId, out Dictionary<ArsenalDomain, int> map)

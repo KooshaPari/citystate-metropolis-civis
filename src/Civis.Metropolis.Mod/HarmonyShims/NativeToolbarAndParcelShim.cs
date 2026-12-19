@@ -19,6 +19,8 @@ namespace Civis.Metropolis.Mod.HarmonyShims
         public const int FirstCivisServiceSlot = (int)ServiceType.None40;
         public const int LastCivisServiceSlot = (int)ServiceType.None49;
         public const string CivisToolButtonId = "Civis";
+        public const string CivisForcesToolButtonId = "CivisForces";
+        public const string CivisGodToolButtonId = "CivisGod";
 
         /// <summary>Service slot currently armed for native military parcel placement.</summary>
         private static ServiceType _activeParcelSlot = ServiceType.None;
@@ -367,7 +369,29 @@ namespace Civis.Metropolis.Mod.HarmonyShims
 
         private static bool SwitchTool_Prefix(ToolManager __instance, string buttonClicked)
         {
-            if (!string.Equals(buttonClicked, CivisToolButtonId, StringComparison.Ordinal))
+            bool isCivisTop = string.Equals(buttonClicked, CivisToolButtonId, StringComparison.Ordinal);
+            bool isForces = string.Equals(buttonClicked, CivisForcesToolButtonId, StringComparison.Ordinal);
+            bool isGod = string.Equals(buttonClicked, CivisGodToolButtonId, StringComparison.Ordinal);
+
+            // Native Zoning/Lot tool must reveal the Civis zone strip inside zoningParent.
+            // This runs for EVERY native tool switch so the strip hides again when zoning closes.
+            NativeCivisBottomToolbar zonedToolbar = _mod?.NativeBottomToolbar;
+            if (zonedToolbar != null)
+            {
+                bool zoningSelected = string.Equals(buttonClicked, "Lot", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(buttonClicked, "Zoning", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(buttonClicked, "Zones", StringComparison.OrdinalIgnoreCase);
+                if (zoningSelected)
+                {
+                    zonedToolbar.SetCivisZonesStripActive(true);
+                }
+                else if (!isCivisTop && !isForces && !isGod)
+                {
+                    zonedToolbar.SetCivisZonesStripActive(false);
+                }
+            }
+
+            if (!isCivisTop && !isForces && !isGod)
             {
                 return true;
             }
@@ -380,17 +404,19 @@ namespace Civis.Metropolis.Mod.HarmonyShims
 
             try
             {
-                bool same = string.Equals(__instance.openMainTool, CivisToolButtonId, StringComparison.Ordinal);
+                bool same = string.Equals(__instance.openMainTool, buttonClicked, StringComparison.Ordinal);
                 __instance.CloseTools();
                 if (same)
                 {
                     return false;
                 }
 
-                __instance.openMainTool = CivisToolButtonId;
-                __instance.toolsSpriteGroup?.SelectButton(CivisToolButtonId);
+                __instance.openMainTool = buttonClicked;
+                __instance.toolsSpriteGroup?.SelectButton(buttonClicked);
                 AccessTools.Method(typeof(ToolManager), "DisableAllButtonGroups")?.Invoke(__instance, null);
                 toolbar.SetCivisSubBarActive(true);
+                if (isForces) toolbar.SelectCivisTab(1);
+                else if (isGod) toolbar.SelectCivisTab(2);
                 __instance.OpenBottomRight(true);
                 return false;
             }

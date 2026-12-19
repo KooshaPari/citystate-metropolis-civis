@@ -19,6 +19,8 @@ namespace Civis.Metropolis.ArsenalTests
             RunTest("MobileVsStationaryRangedClassification", TestMobileVsStationaryRangedClassification);
             RunTest("BatchSpamProductionQueueFpvDronesAndAutoPause", TestBatchSpamProductionQueue);
             RunTest("PassiveReplenishmentResumesStalledMunitionsBudget", TestPassiveReplenishmentResumesStalledBudget);
+            RunTest("PR15_QuickSpamAliasesResolveToCatalogUnits", TestQuickSpamAliasesResolve);
+            RunTest("PR15_ExactReplenishmentCreditedOnlyWhatWasRequested", TestExactReplenishment);
             RunTest("HardUnitCapEnforcementPerDomain", TestHardUnitCapEnforcement);
             RunTest("RangedSalvoProfilesAndEngagementValidation", TestRangedSalvoProfilesAndEngagement);
 
@@ -299,6 +301,42 @@ namespace Civis.Metropolis.ArsenalTests
             engine.ReplenishDaily("resupply", industrialSites: 10000, supplySites: 10000);
             Assert(stock.Munitions == UnitSpamProductionEngine.ReplenishmentCapPerResource,
                 "Replenishment cap must prevent unbounded integer growth.");
+        }
+
+        private static void TestQuickSpamAliasesResolve()
+        {
+            ArsenalCatalog catalog = ArsenalCatalogLoader.LoadFromFile(ResolveCatalogPath());
+            int checkedAliases = 0;
+            foreach (KeyValuePair<string, string> alias in ArsenalCatalog.QuickSpamAliases)
+            {
+                ArsenalUnitDefinition unit;
+                Assert(catalog.TryGetById(alias.Value, out unit) && unit != null,
+                    "Quick-spam alias '" + alias.Key + "' resolves to unknown arsenal id '" + alias.Value + "'.");
+                checkedAliases++;
+            }
+
+            Assert(checkedAliases >= 17, "Expected at least 17 canonical quick-spam aliases, got " + checkedAliases);
+            Assert(catalog.GetById(ArsenalCatalog.QuickSpamAliases["jet"]).Id == "multirole_strike_jet",
+                "jet alias must resolve to the real multirole strike jet id.");
+            Assert(catalog.GetById(ArsenalCatalog.QuickSpamAliases["sam_site"]).Id == "mobile_medium_sam_tel",
+                "sam_site alias must resolve to the real mobile SAM id.");
+        }
+
+        private static void TestExactReplenishment()
+        {
+            ArsenalCatalog catalog = ArsenalCatalogLoader.LoadFromFile(ResolveCatalogPath());
+            UnitSpamProductionEngine engine = new UnitSpamProductionEngine(catalog);
+            PolityResourceStock stock = new PolityResourceStock(1000L, 10, 10, 10);
+            engine.RegisterPolity("exact", stock);
+
+            engine.ReplenishExact("exact", steel: 7, fuel: 0, munitions: 3);
+            Assert(stock.SteelParts == 17, "Exact steel replenishment mismatch.");
+            Assert(stock.Fuel == 10, "Zero-funded fuel must not be credited.");
+            Assert(stock.Munitions == 13, "Exact munitions replenishment mismatch.");
+
+            engine.ReplenishExact("exact", steel: -5, fuel: -5, munitions: -5);
+            Assert(stock.SteelParts == 17 && stock.Fuel == 10 && stock.Munitions == 13,
+                "Negative replenishment must never debit production stock.");
         }
 
         private static void TestHardUnitCapEnforcement()

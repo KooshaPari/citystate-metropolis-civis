@@ -104,20 +104,20 @@ namespace Civis.Metropolis.Mod
             _mod.Log(LogPrefix + "Full Warfare catalogs loaded: " + StructureCount +
                 " structures, " + ArsenalUnitCount + " arsenal units.");
 
-            _quickSpamIds["micro_fpv_kamikaze_drone"] = "micro_fpv_kamikaze_drone";
-            _quickSpamIds["rifle_squad"] = "rifle_squad";
-            _quickSpamIds["mortar_squad_81mm"] = "mortar_squad_81mm";
-            _quickSpamIds["spg_howitzer_155mm"] = "spg_howitzer_155mm";
-            _quickSpamIds["precision_mlrs_himars"] = "precision_mlrs_himars";
-            _quickSpamIds["main_battle_tank"] = "main_battle_tank";
-            // Expanded combined-arms buttons (infantry/SAM/FPV/helo/jet/naval) must resolve
-            // through EnqueueQuickSpam; unknown ids are rejected with a warning.
-            _quickSpamIds["sam_site"] = "sam_site";
-            _quickSpamIds["attack_helicopter"] = "attack_helicopter";
-            _quickSpamIds["jet"] = "jet";
-            _quickSpamIds["patrol_boat"] = "patrol_boat";
-            _quickSpamIds["ifv"] = "ifv";
-            _quickSpamIds["recon_uav"] = "recon_uav";
+            // PR #15: one canonical alias table shared with the Unity-free ArsenalTests.
+            foreach (KeyValuePair<string, string> alias in ArsenalCatalog.QuickSpamAliases)
+            {
+                _quickSpamIds[alias.Key] = alias.Value;
+            }
+
+            // Fail closed at construction: every alias MUST resolve to a baked catalog entry.
+            foreach (KeyValuePair<string, string> alias in _quickSpamIds)
+            {
+                if (!_arsenal.TryGetById(alias.Value, out _))
+                {
+                    _mod.LogWarning(LogPrefix + "Quick-spam alias '" + alias.Key + "' resolves to unknown arsenal id '" + alias.Value + "'.");
+                }
+            }
         }
 
         public void InitializeForCity(
@@ -342,18 +342,25 @@ namespace Civis.Metropolis.Mod
         }
 
         /// <summary>Queues a repeatable quick-spam order for the player polity.</summary>
-        public void EnqueueQuickSpam(string unitId, bool repeat = false)
+        public bool EnqueueQuickSpam(string unitId, bool repeat = false)
         {
             if (_disposed || _production == null || string.IsNullOrWhiteSpace(unitId))
             {
-                return;
+                return false;
             }
 
             string resolved;
             if (!_quickSpamIds.TryGetValue(unitId, out resolved))
             {
                 _mod.LogWarning(LogPrefix + "Unknown quick-spam unit id: " + unitId);
-                return;
+                return false;
+            }
+
+            // PR #15: an alias is only valid when it maps to a real ArsenalCatalog unit.
+            if (_arsenal == null || !_arsenal.TryGetById(resolved, out _))
+            {
+                _mod.LogWarning(LogPrefix + "Quick-spam alias '" + unitId + "' resolves to unknown arsenal id '" + resolved + "'.");
+                return false;
             }
 
             try
@@ -371,7 +378,19 @@ namespace Civis.Metropolis.Mod
             catch (Exception ex)
             {
                 _mod.LogWarning(LogPrefix + "Quick-spam enqueue failed for " + resolved + ": " + ex.Message);
+                return false;
             }
+
+            return true;
+        }
+
+        /// <summary>Exposed for regression tests: all aliases must resolve to live catalog ids.</summary>
+        public bool AreQuickSpamAliasesValid()
+        {
+            if (_arsenal == null) return false;
+            foreach (var alias in _quickSpamIds)
+                if (!_arsenal.TryGetById(alias.Value, out _)) return false;
+            return true;
         }
 
         /// <summary>Toggles all delegation hats together (legacy settings toggle).</summary>
@@ -546,7 +565,52 @@ namespace Civis.Metropolis.Mod
                 supplySites = 1;
             }
 
-            _production.ReplenishDaily(key, industrialSites, supplySites);
+            // PR #15: passive replenishment must be backed by the authoritative economy.
+            // Grant only what the ledger/inventory snapshot can actually fund, then move the
+            // credit baseline up by the same amount so the mirror cannot double-credit it.
+            long money;
+            int steel;
+            int fuelValue;
+            int munitions;
+            ReadEconomySnapshot(polityId, out money, out steel, out fuelValue, out munitions);
+
+            int fundedSteel = Math.Min(steel, Math.Max(0, industrialSites * UnitSpamProductionEngine.DailySteelPerIndustrialSite
+                + supplySites * UnitSpamProductionEngine.DailySteelPerSupplySite));
+            int fundedFuel = Math.Min(fuelValue, Math.Max(0, industrialSites * UnitSpamProductionEngine.DailyFuelPerIndustrialSite
+                + supplySites * UnitSpamProductionEngine.DailyFuelPerSupplySite));
+            int fundedMunitions = Math.Min(munitions, Math.Max(0, industrialSites * UnitSpamProductionEngine.DailyMunitionsPerIndustrialSite
+                + supplySites * UnitSpamProductionEngine.DailyMunitionsPerSupplySite));
+
+            if (fundedSteel <= 0 && fundedFuel <= 0 && fundedMunitions <= 0)
+            {
+                // No available inventory: do not create unbacked production stock.
+                return;
+            }
+
+            PolityResourceStock stock;
+            try
+            {
+                stock = _production.GetStock(key);
+            }
+            catch (KeyNotFoundException)
+            {
+                return;
+            }
+
+            int beforeSteel = stock.SteelParts;
+            int beforeFuel = stock.Fuel;
+            int beforeMunitions = stock.Munitions;
+            _production.ReplenishExact(key, fundedSteel, fundedFuel, fundedMunitions);
+
+            long[] baseline;
+            if (_stockCreditBaseline.TryGetValue(key, out baseline))
+            {
+                // The cap may have credited less than requested. Only mark what was actually
+                // funded so SyncProductionStocks neither double-credits nor loses economy income.
+                baseline[1] += stock.SteelParts - beforeSteel;
+                baseline[2] += stock.Fuel - beforeFuel;
+                baseline[3] += stock.Munitions - beforeMunitions;
+            }
         }
 
         /// <summary>

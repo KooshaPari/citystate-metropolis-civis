@@ -21,6 +21,8 @@ namespace Civis.Metropolis.Tests
             run("M15_PolityDevelopmentEngine_CompactionPrunesBuiltSiteIds", () => TestWorldSiteCapCompactionPrunesBuiltSiteIds(repoRoot));
             run("M15_PolityDevelopmentEngine_SharedWorldSiteCapHelper", TestSharedWorldSiteCapHelper);
             run("V073_ContinuousPostStage4GrowthAndScaledSiteCap", () => TestContinuousGrowth(repoRoot));
+            run("PR15_ContinuousGrowth_BuiltHqBlocksIncrementsExactlyOnce", () => TestContinuousGrowthHqBlockCount(repoRoot));
+            run("PR15_OverlapRejectedBeforeOldestBuildingEvicted", TestBuildingCapOverlap);
             run("M15_MapModesAndDescribeTileAt_AllModesAndHoverStrings", () => TestMapModesAndDescribeTileAt(repoRoot));
             run("M15_SaveCodec_RoundTripSettlementStates_PreventsDuplicateCamps_AndM1Compat", () => TestSaveCodecM15RoundTripAndCompat(repoRoot));
             run("M15_DefectInjection_TerritoryGateAndSettlementCaps", () => TestDefectInjectionM15(repoRoot));
@@ -384,6 +386,75 @@ namespace Civis.Metropolis.Tests
                 "Scaled site cap must never exceed the save-format world site ceiling.");
             Assert(ctrl.World.Sites.Count <= PolityDevelopmentEngine.MaxWorldSites,
                 "World site cap must remain intact after 120 growth days.");
+            ctrl.World.AssertAllInvariants();
+        }
+
+        private static void TestBuildingCapOverlap()
+        {
+            var state = new PolitySettlementState { PolityId = 2u };
+            var order = new SettlementBuildOrder { PolityId = 2u };
+            var oldest = new PlannedBuildingPlacement(0f, 0f, 0f, 2, 2, 2, BuildingStyleKind.CivicHq);
+            state.BuiltBuildings.Add(oldest);
+            for (int i = 1; i < PolityDevelopmentEngine.MaxBuildingsPerPolity; i++)
+            {
+                state.BuiltBuildings.Add(new PlannedBuildingPlacement(i * 60f, 0f, 0f, 2, 2, 2, BuildingStyleKind.Residential));
+            }
+
+            int beforeCount = state.BuiltBuildings.Count;
+            PlannedBuildingPlacement overlapping = new PlannedBuildingPlacement(2f, 2f, 0f, 2, 2, 2, BuildingStyleKind.Industrial);
+            PolityDevelopmentEngine.AddBuildingIfUnderCap(order, state, overlapping);
+
+            Assert(state.BuiltBuildings.Count == beforeCount,
+                "An overlapping candidate must not change the building count.");
+            Assert(state.BuiltBuildings[0].X == oldest.X && state.BuiltBuildings[0].Z == oldest.Z,
+                "An overlapping candidate must never evict the oldest valid building.");
+            Assert(order.BuildingPlacements.Count == 0, "A rejected candidate must not reach the build order.");
+
+            // A valid candidate at cap must still recycle the oldest ring entry.
+            PolityDevelopmentEngine.AddBuildingIfUnderCap(order, state,
+                new PlannedBuildingPlacement(0f, 500f, 0f, 2, 2, 2, BuildingStyleKind.Industrial));
+            Assert(state.BuiltBuildings.Count == beforeCount && order.BuildingPlacements.Count == 1,
+                "A valid candidate at cap must be placed by evicting exactly one oldest entry.");
+            Assert(state.BuiltBuildings[state.BuiltBuildings.Count - 1].Z == 500f,
+                "The valid candidate must be appended to the density ledger.");
+        }
+
+        private static void TestContinuousGrowthHqBlockCount(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 4073UL, cityId: "pr15-hq-count");
+            ctrl.DrainPendingBuildOrders();
+
+            // Develop a connected road graph first so the emitter has a valid anchor edge.
+            for (int day = 0; day < 10; day++)
+            {
+                ctrl.AdvanceDay();
+            }
+            ctrl.DrainPendingBuildOrders();
+
+            PolityState polity = ctrl.World.Polities[2u];
+            PolitySettlementState state = ctrl.SettlementStates[2u];
+            state.DevelopmentStage = 4;
+            state.BuiltHqBlocks = 2;
+
+            int beforeBlocks = state.BuiltHqBlocks;
+            int beforeSpurs = state.BuiltRoadSpurs;
+            SettlementBuildOrder growth = PolityDevelopmentEngine.EmitContinuousGrowthOrder(
+                ctrl.World, ctrl.Grid, polity, state);
+
+            Assert(growth != null, "Expected a continuous growth order from a developed Stage-4 polity.");
+            Assert(state.BuiltHqBlocks == beforeBlocks + 1,
+                "One EmitContinuousGrowthOrder call must increment BuiltHqBlocks exactly once (got "
+                + (state.BuiltHqBlocks - beforeBlocks) + ").");
+            Assert(state.BuiltRoadSpurs == beforeSpurs + 1,
+                "One EmitContinuousGrowthOrder call must increment BuiltRoadSpurs exactly once.");
+
+            int secondBefore = state.BuiltHqBlocks;
+            PolityDevelopmentEngine.EmitContinuousGrowthOrder(ctrl.World, ctrl.Grid, polity, state);
+            Assert(state.BuiltHqBlocks == secondBefore + 1,
+                "A second growth ring must still increment BuiltHqBlocks exactly once.");
+
             ctrl.World.AssertAllInvariants();
         }
 

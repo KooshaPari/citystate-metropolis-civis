@@ -125,6 +125,33 @@ namespace Civis.Metropolis.CoreAdapter.Arsenal
     {
         private readonly Dictionary<string, ArsenalUnitDefinition> _byId;
 
+        /// <summary>
+        /// PR #15: the single source of truth for Forces quick-spam button aliases.
+        /// Every value MUST match a unit id in arsenal-units.json. The Unity mod bridge
+        /// and the Unity-free ArsenalTests both validate against this table.
+        /// </summary>
+        public static readonly IReadOnlyDictionary<string, string> QuickSpamAliases =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                { "micro_fpv_kamikaze_drone", "micro_fpv_kamikaze_drone" },
+                { "rifle_squad", "rifle_squad" },
+                { "mortar_squad_81mm", "mortar_squad_81mm" },
+                { "spg_howitzer_155mm", "spg_howitzer_155mm" },
+                { "precision_mlrs_himars", "precision_mlrs_himars" },
+                { "main_battle_tank", "main_battle_tank" },
+                { "sam_site", "mobile_medium_sam_tel" },
+                { "mobile_medium_sam_tel", "mobile_medium_sam_tel" },
+                { "attack_helicopter", "attack_helicopter" },
+                { "jet", "multirole_strike_jet" },
+                { "multirole_strike_jet", "multirole_strike_jet" },
+                { "patrol_boat", "fast_patrol_boat" },
+                { "fast_patrol_boat", "fast_patrol_boat" },
+                { "ifv", "tracked_ifv" },
+                { "tracked_ifv", "tracked_ifv" },
+                { "recon_uav", "male_strike_uav" },
+                { "male_strike_uav", "male_strike_uav" }
+            };
+
         public int SchemaVersion { get; }
         public string PackId { get; }
         public IReadOnlyList<ArsenalUnitDefinition> Units { get; }

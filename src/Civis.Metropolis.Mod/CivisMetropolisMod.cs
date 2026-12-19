@@ -187,17 +187,12 @@ namespace Civis.Metropolis.Mod
                 Sprite toolIcon = LoadToolbarSprite();
                 NativeBottomToolbar = new NativeCivisBottomToolbar(this);
                 bool nativeInstalled = NativeBottomToolbar.TryInstall(toolIcon);
-
-                // Always register through the official SDK API so ModDock / Modern UI owns a
-                // first-class Civis tool button. The native bottom-bar clone is an additional
-                // in-dock convenience, never a reason to skip SDK registration.
-                SGModAPI.AddToolButton(
-                    toolIcon,
-                    "Civis: Territory & Diplomacy (" + FormatKeyLabel(PanelKey, "F10") + ")",
-                    ToggleCivisTool);
                 if (!nativeInstalled)
                 {
-                    Log("[CivisMetropolis] Native bottom toolbar unavailable; Civis tool exposed via AddToolButton + HUD chip (F10).");
+                    // PR #15: Civis buttons live ONLY in the native ToolManager surfaces.
+                    // Never call SGModAPI.AddToolButton: that routes Civis into ModDock.
+                    // F10 remains the fail-soft toggle through CivisHotkeyController.
+                    Log("[CivisMetropolis] Native toolbar unavailable; Civis reachable via F10 fallback.");
                 }
             }
             catch (Exception ex)

@@ -445,7 +445,7 @@ namespace Civis.Metropolis.Mod
                     includeGroundApron: true,
                     maxAllowedSlopeMeters: 10.5f);
 
-                if (lu != null)
+                if (lu != null && lu.transform != null)
                 {
                     _spawnedLots.Add(lu);
                     _occupied.Add(lu.transform.position);
