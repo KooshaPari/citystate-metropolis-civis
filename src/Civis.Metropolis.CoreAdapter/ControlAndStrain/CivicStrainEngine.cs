@@ -78,16 +78,28 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
             PowerDistrictState district;
             if (!_districts.TryGetValue(districtId, out district))
             {
+                // Capture the district the cursor currently points at by ID before insertion.
+                // Sorting the appended ID can shift that district to a later index; keep the
+                // cursor on the same district so the previously-next district stays next.
+                uint currentNextId = 0u;
+                bool hadRotation = _rotationOrder.Count > 0;
+                if (hadRotation)
+                {
+                    currentNextId = _rotationOrder[_rotationCursor % _rotationOrder.Count];
+                }
+
                 district = new PowerDistrictState(districtId, demandMw);
                 _districts[districtId] = district;
                 _rotationOrder.Add(districtId);
                 _rotationOrder.Sort();
 
-                // Preserve the district the cursor pointed at by ID, not by index.
-                if (_rotationOrder.Count > 1 && _rotationCursor > 0 && _rotationCursor < _rotationOrder.Count - 1)
+                if (hadRotation)
                 {
-                    // Insertion shifted the previous next district one index later; keep pointing at it.
-                    _rotationCursor++;
+                    int nextIndex = _rotationOrder.IndexOf(currentNextId);
+                    if (nextIndex >= 0)
+                    {
+                        _rotationCursor = nextIndex;
+                    }
                 }
             }
             else
@@ -802,13 +814,17 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
                 return 0;
             }
 
-            long bp = (unserved * 10000L) / PowerGrid.TotalDemandMw;
-            if (bp > 10000L)
+            // unserved >= demand implies a 100% blackout ratio. Return the cap before the
+            // multiplication to avoid long overflow; unserved never exceeds demand in practice,
+            // but callers/reflection could make the ratio large enough to overflow * 10000L.
+            if (unserved >= PowerGrid.TotalDemandMw)
             {
-                bp = 10000L;
+                return WarExhaustionState.MaxBp;
             }
 
-            return (int)bp;
+            // Quotient-and-remainder arithmetic preserves truncation of
+            // (unserved * 10000) / demand without overflowing the intermediate product.
+            return (int)EmergencyBond.QuotientAndRemainderProduct(unserved, WarExhaustionState.MaxBp, PowerGrid.TotalDemandMw);
         }
 
         public void AssertConservation()

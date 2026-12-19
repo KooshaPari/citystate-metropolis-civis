@@ -108,6 +108,12 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
         public int RegisteredTargetCount => _baselineTierByTarget.Count;
         public int ActiveLeaseCount => _activeLeaseByTarget.Count;
 
+        /// <summary>
+        /// Registers (or updates) a target's baseline metadata. The signature is intentionally
+        /// unchanged: it carries no tick. Callers that may be re-registering a turret whose
+        /// stored lease can have expired must call <see cref="ExpireLeases"/> with the current
+        /// tick before invoking this method, so an expired lease cannot survive re-registration.
+        /// </summary>
         public void RegisterTarget(uint targetId, ControlTargetKind kind, uint formationId, ControlTier baselineTier)
         {
             ValidateTargetId(targetId);
@@ -190,6 +196,15 @@ namespace Civis.Metropolis.CoreAdapter.ControlAndStrain
             EnsureRegistered(targetId);
             if (_activeLeaseByTarget.TryGetValue(targetId, out DirectControlLease existing))
             {
+                // A lease issued in the future is not active yet. IsExpired() treats a negative
+                // elapsed time as unexpired, so guard the lower bound explicitly and keep the
+                // lease stored so it can activate when the clock reaches IssuedTick.
+                if (tick < existing.IssuedTick)
+                {
+                    lease = null;
+                    return false;
+                }
+
                 if (!existing.IsExpired(tick))
                 {
                     lease = existing;

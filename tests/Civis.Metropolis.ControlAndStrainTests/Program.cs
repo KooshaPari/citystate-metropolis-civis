@@ -45,6 +45,11 @@ namespace Civis.Metropolis.ControlAndStrainTests
             Run("ReviewFix_Control_BaselineTierKindValidation", TestBaselineTierKindValidation);
             Run("ReviewFix_Control_KindChangeReconcilesLease", TestKindChangeReconcilesLease);
 
+            // Second-round PR #11 review-fix regressions: future-tick leases, blackout ratio
+            // overflow, and insertion/removal rotation by district identity.
+            Run("ReviewFix2_Control_FutureIssuedTickLeaseNotActive", TestFutureIssuedTickLeaseNotActive);
+            Run("ReviewFix2_Strain_HugeBlackoutRatioNoOverflow", TestHugeBlackoutRatioNoOverflow);
+
             Console.WriteLine("SUMMARY: passed=" + _passed + ", failed=" + _failed + ", total=" + (_passed + _failed));
             return _failed == 0 ? 0 : 1;
         }
@@ -905,34 +910,80 @@ namespace Civis.Metropolis.ControlAndStrainTests
 
         private static void TestRotationOrderPreserved()
         {
+            // Insertion: the previously-next district must stay next by identity.
             var grid = new PowerGridState();
-            grid.SetCapacityMw(50);
+            grid.SetCapacityMw(100);
             grid.RegisterOrUpdateDistrict(10u, 50);
             grid.RegisterOrUpdateDistrict(20u, 50);
-            grid.RegisterOrUpdateDistrict(40u, 50);
-            grid.Rebalance();
-
-            // Remove a district and re-register; cursor must still point at a valid district by ID.
-            Assert(grid.RemoveDistrict(20u), "Removal should succeed.");
-            int cursorAfterRemove = grid.RotationCursor;
-            Assert(cursorAfterRemove >= 0 && cursorAfterRemove < grid.Districts.Count,
-                "Cursor must remain valid after removal.");
-
             grid.RegisterOrUpdateDistrict(30u, 50);
-            Assert(grid.RotationCursor >= 0 && grid.RotationCursor < grid.Districts.Count,
-                "Cursor must remain valid after insertion.");
             grid.Rebalance();
+            Assert(GetNextDistrictByCursor(grid) == 20u, "Next district after rebalance must be 20.");
 
-            // Removing the next district must advance to its successor in ID order.
+            // District 40 sorts after 30 but has zero demand; 20 must remain the next district.
+            grid.RegisterOrUpdateDistrict(40u, 0);
+            Assert(GetNextDistrictByCursor(grid) == 20u,
+                "Inserting district 40 must keep 20 as the next district, not skip to 30.");
+
+            // Removal: removing the next district must advance to its successor by identity.
             var g2 = new PowerGridState();
-            g2.SetCapacityMw(50);
+            g2.SetCapacityMw(100);
             g2.RegisterOrUpdateDistrict(1u, 50);
             g2.RegisterOrUpdateDistrict(2u, 50);
             g2.RegisterOrUpdateDistrict(3u, 50);
             g2.Rebalance();
+            Assert(GetNextDistrictByCursor(g2) == 2u, "Next district after rebalance must be 2.");
             Assert(g2.RemoveDistrict(2u), "Removing next district should succeed.");
-            Assert(g2.RotationCursor >= 0 && g2.RotationCursor < g2.Districts.Count,
-                "Cursor must be valid after next district removed.");
+            Assert(GetNextDistrictByCursor(g2) == 3u, "Removing district 2 must make 3 the next district.");
+        }
+
+        private static uint GetNextDistrictByCursor(PowerGridState grid)
+        {
+            // Districts is a sorted read-only view; the rotation order follows district ID order.
+            uint[] ids = grid.Districts.Keys.ToArray();
+            Assert(grid.RotationCursor >= 0 && grid.RotationCursor < ids.Length,
+                "Rotation cursor must index a registered district.");
+            return ids[grid.RotationCursor];
+        }
+
+        private static void TestFutureIssuedTickLeaseNotActive()
+        {
+            var authority = new DirectControlAuthority();
+            authority.RegisterTarget(71u, ControlTargetKind.Turret, 9u, ControlTier.AiDoctrine);
+            authority.AcquireLease(71u, ControlTier.TurretOverride, 100L, 10, WeaponsControlOrder.WeaponsFree);
+
+            // A lease issued in the future must not be active before its issue tick.
+            Assert(!authority.TryGetLease(71u, 99L, out DirectControlLease before),
+                "Future-issued lease must not be returned before its issue tick.");
+            Assert(before == null, "No lease should be returned before the issue tick.");
+            Assert(!authority.IsDirectControlled(71u, 99L), "Target must not be direct-controlled before issue tick.");
+            Assert(authority.GetEffectiveTier(71u, 99L) == ControlTier.AiDoctrine,
+                "Baseline must apply before the issue tick.");
+
+            // The pre-issue query must not discard the lease: it activates at IssuedTick.
+            Assert(authority.TryGetLease(71u, 100L, out DirectControlLease atIssue),
+                "Lease must become active at its issue tick.");
+            Assert(atIssue != null && atIssue.IssuedTick == 100L, "Active lease must be the issued one.");
+            Assert(authority.IsDirectControlled(71u, 105L), "Lease must remain active within its window.");
+            Assert(!authority.IsDirectControlled(71u, 110L), "Lease must expire at the timeout boundary.");
+        }
+
+        private static void TestHugeBlackoutRatioNoOverflow()
+        {
+            var engine = new CivicStrainEngine();
+            FieldInfo demandField = typeof(PowerGridState).GetField("<TotalDemandMw>k__BackingField",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo allocatedField = typeof(PowerGridState).GetField("<TotalAllocatedMw>k__BackingField",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert(demandField != null && allocatedField != null,
+                "PowerGridState total backing fields must exist for the overflow regression setup.");
+
+            long hugeDemand = long.MaxValue - 100L;
+            demandField.SetValue(engine.PowerGrid, hugeDemand);
+            allocatedField.SetValue(engine.PowerGrid, 0L);
+
+            int bp = engine.ComputeBlackoutStrainBp();
+            Assert(bp == 10000,
+                "Fully unserved huge demand must cap at 10000 bp, not overflow to a negative value.");
         }
 
         private static void TestReadOnlyViewsCannotMutate()
