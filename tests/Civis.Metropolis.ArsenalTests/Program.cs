@@ -18,6 +18,7 @@ namespace Civis.Metropolis.ArsenalTests
             RunTest("CatalogDefectInjectionFailsClosed", TestCatalogDefectInjection);
             RunTest("MobileVsStationaryRangedClassification", TestMobileVsStationaryRangedClassification);
             RunTest("BatchSpamProductionQueueFpvDronesAndAutoPause", TestBatchSpamProductionQueue);
+            RunTest("PassiveReplenishmentResumesStalledMunitionsBudget", TestPassiveReplenishmentResumesStalledBudget);
             RunTest("HardUnitCapEnforcementPerDomain", TestHardUnitCapEnforcement);
             RunTest("RangedSalvoProfilesAndEngagementValidation", TestRangedSalvoProfilesAndEngagement);
 
@@ -267,6 +268,37 @@ namespace Civis.Metropolis.ArsenalTests
             IReadOnlyList<ProducedBatchEvent> day4 = engine.AdvanceDay("polity_alpha", 4);
             Assert(day4.Count == 1 && day4[0].QuantityProduced == 4, "Day 4 should resume and produce 4 drones.");
             Assert(order.CompletedBatches == 3 && order.CompletedUnits == 12, "Expected 3 batches / 12 units completed.");
+        }
+
+        private static void TestPassiveReplenishmentResumesStalledBudget()
+        {
+            ArsenalCatalog catalog = ArsenalCatalogLoader.LoadFromFile(ResolveCatalogPath());
+            UnitSpamProductionEngine engine = new UnitSpamProductionEngine(catalog);
+            PolityResourceStock stock = new PolityResourceStock(6000L, 0, 0, 0);
+            engine.RegisterPolity("resupply", stock);
+            ProductionOrder order = engine.EnqueueOrder("resupply", "micro_fpv_kamikaze_drone", 0, 0, true);
+
+            IReadOnlyList<ProducedBatchEvent> dry = engine.AdvanceDay("resupply", 1);
+            Assert(dry.Count == 0 && order.State == ProductionOrderState.PausedInsufficientResources,
+                "Expected the classic insufficient-munitions stall before replenishment.");
+
+            engine.ReplenishDaily("resupply", industrialSites: 1, supplySites: 1);
+            Assert(stock.SteelParts == UnitSpamProductionEngine.DailySteelPerIndustrialSite + UnitSpamProductionEngine.DailySteelPerSupplySite,
+                "Passive steel replenishment mismatch.");
+            Assert(stock.Fuel == UnitSpamProductionEngine.DailyFuelPerIndustrialSite + UnitSpamProductionEngine.DailyFuelPerSupplySite,
+                "Passive fuel replenishment mismatch.");
+            Assert(stock.Munitions == UnitSpamProductionEngine.DailyMunitionsPerIndustrialSite + UnitSpamProductionEngine.DailyMunitionsPerSupplySite,
+                "Passive munitions replenishment mismatch.");
+
+            IReadOnlyList<ProducedBatchEvent> resumed = engine.AdvanceDay("resupply", 2);
+            Assert(resumed.Count == 1 && resumed[0].QuantityProduced == 4,
+                "One replenishment day must fund and complete exactly one FPV batch.");
+            Assert(order.State == ProductionOrderState.Queued,
+                "Repeat production must resume queued state after replenishment.");
+
+            engine.ReplenishDaily("resupply", industrialSites: 10000, supplySites: 10000);
+            Assert(stock.Munitions == UnitSpamProductionEngine.ReplenishmentCapPerResource,
+                "Replenishment cap must prevent unbounded integer growth.");
         }
 
         private static void TestHardUnitCapEnforcement()

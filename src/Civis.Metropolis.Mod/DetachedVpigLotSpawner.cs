@@ -15,6 +15,97 @@ namespace Civis.Metropolis.Mod
     {
         public const float CellSizeMeters = 6f;
 
+        // Only the first five stack traces are logged. Later failures keep the concise
+        // warning so a bad save cannot flood Player.log with megabytes of duplicates.
+        private const int MaxDetailedExceptionLogs = 5;
+        private static int _exceptionLogCount;
+
+        /// <summary>
+        /// Clamps a computed palette index to the real wall palette length. The game's
+        /// PickFacadeColors indexes ColorManager._.wallColorSets directly, so an index
+        /// produced by a modulo of a smaller assumed palette can throw IndexOutOfRangeException.
+        /// </summary>
+        public static byte ClampWallPaletteIndex(byte index)
+        {
+            int length = 0;
+            try
+            {
+                if (ColorManager._ != null && ColorManager._.wallColorSets != null)
+                {
+                    length = ColorManager._.wallColorSets.Length;
+                }
+            }
+            catch
+            {
+                length = 0;
+            }
+
+            if (length <= 0)
+            {
+                return (byte)(index % 12u);
+            }
+
+            return (byte)(index % (uint)length);
+        }
+
+        /// <summary>
+        /// True when TerrainMaskMap water data is not ready yet. Building placement must
+        /// defer until the water mask is loaded, otherwise underwater HQ and facility
+        /// spawns are committed before the mask can reject them.
+        /// </summary>
+        public static bool WaterDataPending()
+        {
+            try
+            {
+                return TerrainMaskMap._ == null || !TerrainMaskMap._.WaterDataReady;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        public static bool IsDryGround(Vector3 worldPos, float maxWaterDepth = 0.05f)
+        {
+            try
+            {
+                if (TerrainMaskMap._ != null && TerrainMaskMap._.WaterDataReady)
+                {
+                    if (TerrainMaskMap._.UnderWater(worldPos))
+                    {
+                        return false;
+                    }
+
+                    if (TerrainMaskMap._.GetWaterDepthAtWorldPosition(worldPos) > maxWaterDepth)
+                    {
+                        return false;
+                    }
+                }
+            }
+            catch
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        private static void LogSpawnFailure(string name, Exception ex)
+        {
+            int count = ++_exceptionLogCount;
+            if (count <= MaxDetailedExceptionLogs)
+            {
+                Debug.LogWarning("[CivisMetropolis] DetachedVpigLotSpawner.SpawnDetachedVpigParcel failed for '"
+                    + name + "' (" + count + "/" + MaxDetailedExceptionLogs + "): " + ex);
+                return;
+            }
+
+            if (count == MaxDetailedExceptionLogs + 1)
+            {
+                Debug.LogWarning("[CivisMetropolis] DetachedVpigLotSpawner: further spawn stack traces suppressed.");
+            }
+        }
+
         private static readonly string[] ExcludedRuralSetKeywords =
         {
             "farm", "forestry", "barn", "silo", "rural", "orchard", "pasture", "greenhouse"
@@ -161,6 +252,11 @@ namespace Civis.Metropolis.Mod
                 return null;
             }
 
+            if (WaterDataPending())
+            {
+                return null;
+            }
+
             cols = Mathf.Clamp(cols, 1, 16);
             rows = Mathf.Clamp(rows, 1, 16);
             floorsReal = (byte)Mathf.Clamp(floorsReal, 1, 18);
@@ -172,6 +268,21 @@ namespace Civis.Metropolis.Mod
             {
                 return null;
             }
+
+            // Gate every footprint cell, not only the origin. Roads and buildings are
+            // never allowed to cross a water mask cell or a steep ground step.
+            for (int gx = 0; gx < cols; gx++)
+            {
+                for (int gz = 0; gz < rows; gz++)
+                {
+                    if (!IsDryGround(originWorld + moveX * gx + moveZ * gz))
+                    {
+                        return null;
+                    }
+                }
+            }
+
+            wallPaletteIndex = ClampWallPaletteIndex(wallPaletteIndex);
 
             Vector3 groundedOrigin = new Vector3(originWorld.x, baseY, originWorld.z);
             var go = new GameObject(string.IsNullOrWhiteSpace(name) ? "CivisDetachedVpigLot" : name);
@@ -304,8 +415,7 @@ namespace Civis.Metropolis.Mod
             }
             catch (Exception ex)
             {
-                Debug.LogWarning("[CivisMetropolis] DetachedVpigLotSpawner.SpawnDetachedVpigParcel failed for '"
-                    + name + "': " + ex.Message);
+                LogSpawnFailure(name, ex);
                 try { UnityEngine.Object.Destroy(go); } catch { }
                 return null;
             }

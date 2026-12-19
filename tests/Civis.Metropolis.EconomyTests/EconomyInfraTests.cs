@@ -18,6 +18,7 @@ namespace Civis.Metropolis.EconomyTests
             run("DefectInjection_Catalog_FailClosedOnInvalidJsonSchemaFloatsAndMissingRequired", () => TestCatalogDefectInjection(repoRoot));
             run("Economy_FiveGoodRecipes_FifoValuationAtomicStallAndPlayerAiSymmetry", () => TestFiveGoodRecipesFifoAndSymmetry(repoRoot));
             run("Economy_365DaysAcross4Polities_ZeroSumLedgerAndInventoryConservation", () => Test365DayConservationAcross4Polities(repoRoot));
+            run("V073_MaterialEconomy_NonNegativeStocksAfterLongRun", () => TestMaterialEconomyNonNegativeStocks(repoRoot));
             run("Logistics_RoadCongestionSlowsConvoy_AndMaritimeRouteEnforced", () => TestRoadCongestionAndMaritimeConvoy(repoRoot));
             run("Logistics_RoadSeveranceAndInterdiction_StarveFobSupplyToZero", () => TestRoadSeveranceAndInterdictionStarvation(repoRoot));
             run("Labor_CommutingPenaltyAndForeignGuestWorkerWartimeRecall", () => TestCommutingAndGuestWorkerRecall(repoRoot));
@@ -640,6 +641,41 @@ namespace Civis.Metropolis.EconomyTests
             }
 
             return world;
+        }
+
+        private static void TestMaterialEconomyNonNegativeStocks(string repoRoot)
+        {
+            GameCapabilityCatalog catalog = GameCapabilityCatalogLoader.LoadFromModRoot(repoRoot);
+            CivisWorldState world = CreateCleanWorld(new[]
+            {
+                (1u, "Player Republic", PolityType.Player),
+                (2u, "Ironbridge AI", PolityType.Lord)
+            });
+
+            var engine = new MaterialEconomyEngine(world, catalog);
+            for (uint p = 1; p <= 2; p++)
+            {
+                engine.EnsurePolityAccounts(p, 5000000L);
+                uint depot = p * 100u + 4u;
+                engine.RegisterFacility(p, depot, "SupplyDepot", "Depot-" + p, new TileCoord((int)p, 4), roadDistanceToHousingMeters: 600);
+                engine.SeedInitialStock(p, depot, MaterialGood.SteelParts, 100);
+                engine.SeedInitialStock(p, depot, MaterialGood.Fuel, 100);
+                engine.SeedInitialStock(p, depot, MaterialGood.Munitions, 100);
+            }
+
+            for (int day = 0; day < 90; day++)
+            {
+                engine.StepDay();
+            }
+
+            for (uint p = 1; p <= 2; p++)
+            {
+                Assert(engine.GetPolityGoodTotal(p, MaterialGood.SteelParts) >= 0, "Steel must never go negative.");
+                Assert(engine.GetPolityGoodTotal(p, MaterialGood.Fuel) >= 0, "Fuel must never go negative.");
+                Assert(engine.GetPolityGoodTotal(p, MaterialGood.Munitions) >= 0, "Munitions must never go negative.");
+            }
+
+            AssertConservation(world);
         }
 
         private static void AssertConservation(CivisWorldState world)

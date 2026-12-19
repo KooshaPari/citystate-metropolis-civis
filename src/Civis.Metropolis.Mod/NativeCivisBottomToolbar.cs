@@ -49,11 +49,14 @@ namespace Civis.Metropolis.Mod
 
     /// <summary>
     /// Native Citystate Metropolis bottom toolbar integration (P4a):
-    /// - Clones a native button inside ToolManager._.bottom_R at maxX + 104px.
+    /// - Registers the Civis tool via SGModAPI.AddToolButton so ModDock/bottom_R own it natively.
+    /// - Clones a native button inside ToolManager._.bottom_R, appended into a layout group or
+    ///   grown leftward when right-anchored (never past maxX + step, so it cannot go offscreen).
     /// - Registers "Civis" into ToolManager._.toolsSpriteGroup.buttons.
     /// - Creates native civisParent sub-bar inside ToolManager._.bottomRight.
     /// - Reserves ServiceType.None40..None49 for 10 core military/logistics parcels.
     /// - Attaches a contextual Civis Facility Card beneath Census when inspecting a Civis parcel.
+    /// - Surfaces a compact toggleable HUD chip ([F10] Civis | [F9] Overlay) when bottom_R is hidden.
     /// </summary>
     public sealed class NativeCivisBottomToolbar : IDisposable
     {
@@ -96,6 +99,7 @@ namespace Civis.Metropolis.Mod
         private readonly HashSet<ServiceType> _reservedSlots = new HashSet<ServiceType>();
 
         private GameObject _bottomButtonGo;
+        private GameObject _hudChipGo;
         private GameObject _civisSubBarGo;
         private GameObject _tabParcelsGo;
         private GameObject _tabForcesGo;
@@ -391,6 +395,12 @@ namespace Civis.Metropolis.Mod
                 _civisSubBarGo = null;
             }
 
+            if (_hudChipGo != null)
+            {
+                try { UnityEngine.Object.Destroy(_hudChipGo); } catch { }
+                _hudChipGo = null;
+            }
+
             if (_censusCardGo != null)
             {
                 try { UnityEngine.Object.Destroy(_censusCardGo); } catch { }
@@ -446,8 +456,14 @@ namespace Civis.Metropolis.Mod
             }
 
             Button templateBtn = null;
+            float minX = float.MaxValue;
             float maxX = float.MinValue;
             float refY = -12f;
+            // ModDock / Modern UI often drives bottom_R with a HorizontalLayoutGroup and
+            // right-anchored children. In that mode an absolute maxX + 104px placement goes
+            // offscreen. Detect it so we append into the layout or grow leftward instead.
+            HorizontalLayoutGroup layoutGroup = bottomR.GetComponent<HorizontalLayoutGroup>();
+            bool rightAnchored = false;
 
             for (int i = 0; i < bottomR.childCount; i++)
             {
@@ -476,6 +492,14 @@ namespace Civis.Metropolis.Mod
                     maxX = rt.anchoredPosition.x;
                     refY = rt.anchoredPosition.y;
                 }
+                if (rt.anchoredPosition.x < minX)
+                {
+                    minX = rt.anchoredPosition.x;
+                }
+                if (rt.anchorMin.x > 0.5f || rt.anchorMax.x > 0.5f)
+                {
+                    rightAnchored = true;
+                }
 
                 if (templateBtn == null)
                 {
@@ -485,6 +509,10 @@ namespace Civis.Metropolis.Mod
 
             if (templateBtn == null)
             {
+                // ModDock took over bottom_R and left no cloneable native Button. The SDK
+                // AddToolButton registration in CivisMetropolisMod still exposes the tool;
+                // surface a HUD chip so the player can reach it with F10 regardless.
+                InstallHudChipFallback(iconSprite);
                 return;
             }
 
@@ -493,18 +521,36 @@ namespace Civis.Metropolis.Mod
             _bottomButtonGo.SetActive(true);
 
             RectTransform civisRt = _bottomButtonGo.GetComponent<RectTransform>();
-            if (civisRt != null)
+            bool useLayout = layoutGroup != null;
+            if (useLayout)
             {
-                civisRt.anchoredPosition = new Vector2(maxX + BottomBarButtonStepPx, refY);
+                // Appending as the last child of a HorizontalLayoutGroup lets the native
+                // layout place it inside the dock instead of an absolute offscreen X.
+                _bottomButtonGo.transform.SetAsLastSibling();
+                if (civisRt != null)
+                {
+                    civisRt.anchoredPosition = Vector2.zero;
+                    civisRt.sizeDelta = new Vector2(BottomBarButtonStepPx - 16f, civisRt.sizeDelta.y);
+                }
+            }
+            else if (civisRt != null)
+            {
+                // No layout group: grow leftward from the leftmost native button. This keeps
+                // the Civis button onscreen even when the rest of the dock is right-anchored.
+                float targetX = rightAnchored || minX == float.MaxValue
+                    ? minX - BottomBarButtonStepPx
+                    : maxX + BottomBarButtonStepPx;
+                civisRt.anchoredPosition = new Vector2(targetX, refY);
             }
 
             Button civisBtn = _bottomButtonGo.GetComponent<Button>();
+            bool iconVisible = HasVisiblePixels(iconSprite);
             if (civisBtn != null)
             {
                 civisBtn.onClick.RemoveAllListeners();
-                civisBtn.onClick.AddListener(() => ToolManager._.SwitchTool(NativeToolbarAndParcelShim.CivisToolButtonId));
+                civisBtn.onClick.AddListener(OpenCivisSubBar);
 
-                if (iconSprite != null)
+                if (iconVisible)
                 {
                     Image img = civisBtn.GetComponent<Image>();
                     if (img != null)
@@ -513,7 +559,128 @@ namespace Civis.Metropolis.Mod
                     }
                 }
 
+                // Always give the button a readable label. Transparent/missing icons are the
+                // main reason the Civis tool looked invisible under ModDock/Modern UI.
+                ApplyButtonLabel(civisBtn.gameObject, "CIVIS");
                 RegisterInToolsSpriteGroup(civisBtn, iconSprite);
+            }
+
+            _mod.Log("[CivisMetropolis] Civis toolbar button placed " +
+                (useLayout ? "in bottom_R layout group" : rightAnchored ? "leftward of bottom_R dock" : "at bottom_R right edge") +
+                " with visible CIVIS label (iconVisible=" + iconVisible + ").");
+        }
+
+        /// <summary>
+        /// A texture is only a usable icon if it has pixels and is not fully transparent.
+        /// SGModAPI.LoadSprite can return a 1x1 clear sprite when an asset is missing.
+        /// </summary>
+        private static bool HasVisiblePixels(Sprite sprite)
+        {
+            if (sprite == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                Texture2D tex = sprite.texture;
+                if (tex == null || tex.width < 2 || tex.height < 2)
+                {
+                    return false;
+                }
+
+                Color[] pixels = tex.GetPixels();
+                for (int i = 0; i < pixels.Length; i++)
+                {
+                    if (pixels[i].a > 0.05f)
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch
+            {
+                return false;
+            }
+            return false;
+        }
+
+        private void OpenCivisSubBar()
+        {
+            if (ToolManager._ == null)
+            {
+                _mod.ToggleCivisTool();
+                return;
+            }
+
+            ToolManager._.SwitchTool(NativeToolbarAndParcelShim.CivisToolButtonId);
+            if (IsInstalled)
+            {
+                SetCivisSubBarActive(true);
+            }
+            ToolManager._.OpenBottomRight(true);
+        }
+
+        private void ApplyButtonLabel(GameObject buttonGo, string label)
+        {
+            if (buttonGo == null)
+            {
+                return;
+            }
+
+            TextMeshProUGUI tmp = buttonGo.GetComponentInChildren<TextMeshProUGUI>(true);
+            if (tmp == null)
+            {
+                GameObject txtGo = new GameObject("Label", typeof(RectTransform), typeof(TextMeshProUGUI));
+                txtGo.transform.SetParent(buttonGo.transform, false);
+                RectTransform trt = txtGo.GetComponent<RectTransform>();
+                trt.anchorMin = Vector2.zero;
+                trt.anchorMax = Vector2.one;
+                trt.offsetMin = Vector2.zero;
+                trt.offsetMax = Vector2.zero;
+                tmp = txtGo.GetComponent<TextMeshProUGUI>();
+            }
+            tmp.text = label;
+            tmp.fontSize = 11f;
+            tmp.alignment = TextAlignmentOptions.Center;
+            tmp.color = Color.white;
+            tmp.enabled = true;
+        }
+
+        /// <summary>
+        /// Compact, non-intrusive status chip shown when bottom_R is hidden (e.g. ModDock
+        /// collapsed or a modal UI). Toggled by F10 through ToggleCivisNativeBar.
+        /// </summary>
+        private void InstallHudChipFallback(Sprite iconSprite)
+        {
+            if (_hudChipGo != null)
+            {
+                return;
+            }
+
+            _hudChipGo = new GameObject("CivisHudChip", typeof(RectTransform), typeof(Image));
+            _hudChipGo.transform.SetParent(ToolManager._.transform, false);
+            RectTransform chipRt = _hudChipGo.GetComponent<RectTransform>();
+            chipRt.anchorMin = new Vector2(0f, 1f);
+            chipRt.anchorMax = new Vector2(0f, 1f);
+            chipRt.pivot = new Vector2(0f, 1f);
+            chipRt.anchoredPosition = new Vector2(8f, -8f);
+            chipRt.sizeDelta = new Vector2(230f, 26f);
+            Image chipImg = _hudChipGo.GetComponent<Image>();
+            chipImg.color = new Color(0.05f, 0.08f, 0.12f, 0.72f);
+
+            ApplyButtonLabel(_hudChipGo, "[F10] Civis | [F9] Overlay");
+            Button chipBtn = _hudChipGo.AddComponent<Button>();
+            chipBtn.onClick.AddListener(OpenCivisSubBar);
+            _hudChipGo.SetActive(false);
+            _mod.Log("[CivisMetropolis] HUD status chip armed (toggle with F10; bottom_R unavailable).");
+        }
+
+        public void ToggleHudChip()
+        {
+            if (_hudChipGo != null)
+            {
+                _hudChipGo.SetActive(!_hudChipGo.activeSelf);
             }
         }
 
@@ -593,17 +760,44 @@ namespace Civis.Metropolis.Mod
                 AddClonedButton(parent, "CivisBtn_" + def.ShortLabel, def.ShortLabel, 66f, () => SelectMilitaryParcelTool(def));
             }
 
-            // Forces page: production controls.
-            _forcesPageGo = AddLayoutRow(_civisSubBarGo.transform, "CivisPage_Forces", 30f);
-            AddClonedButton(_forcesPageGo.transform, "CivisBtn_IFV", "IFV", 54f, () => QueueForcesUnit(CombinedArmsUnitRole.IFV));
-            AddClonedButton(_forcesPageGo.transform, "CivisBtn_Tank", "MBT", 62f, () => QueueForcesUnit(CombinedArmsUnitRole.MBT));
-            AddClonedButton(_forcesPageGo.transform, "CivisBtn_Arty", "Arty", 62f, () => QueueForcesUnit(CombinedArmsUnitRole.Artillery));
-            AddClonedButton(_forcesPageGo.transform, "CivisBtn_UAV", "UAV", 54f, () => QueueForcesUnit(CombinedArmsUnitRole.ReconUav));
-            AddClonedButton(_forcesPageGo.transform, "CivisBtn_Spam", "UnitSpam", 80f, QueueForcesSpam);
-            AddClonedButton(_forcesPageGo.transform, "CivisBtn_Rally", "Rally", 54f,
+            // Forces page: full combined-arms queue + command + delegation controls. Each
+            // production button routes through the full-warfare bridge with CivisLedger billing.
+            _forcesPageGo = new GameObject("CivisPage_Forces", typeof(RectTransform), typeof(VerticalLayoutGroup));
+            _forcesPageGo.transform.SetParent(_civisSubBarGo.transform, false);
+            RectTransform forcesRt = _forcesPageGo.GetComponent<RectTransform>();
+            forcesRt.sizeDelta = new Vector2(0f, 90f);
+            VerticalLayoutGroup forcesLayout = _forcesPageGo.GetComponent<VerticalLayoutGroup>();
+            forcesLayout.spacing = 4f;
+            forcesLayout.childAlignment = TextAnchor.UpperLeft;
+            forcesLayout.childControlWidth = false;
+            forcesLayout.childControlHeight = false;
+            forcesLayout.childForceExpandWidth = false;
+            forcesLayout.childForceExpandHeight = false;
+
+            GameObject forcesRow1 = AddLayoutRow(_forcesPageGo.transform, "CivisPage_Forces_Row1", 30f);
+            AddClonedButton(forcesRow1.transform, "CivisBtn_Inf", "Inf", 46f, () => QueueSpamUnitId("rifle_squad"));
+            AddClonedButton(forcesRow1.transform, "CivisBtn_IFV", "IFV", 46f, () => QueueForcesUnit(CombinedArmsUnitRole.IFV));
+            AddClonedButton(forcesRow1.transform, "CivisBtn_MBT", "MBT", 54f, () => QueueForcesUnit(CombinedArmsUnitRole.MBT));
+            AddClonedButton(forcesRow1.transform, "CivisBtn_Arty", "Arty", 54f, () => QueueForcesUnit(CombinedArmsUnitRole.Artillery));
+            AddClonedButton(forcesRow1.transform, "CivisBtn_Mortar", "Mortar", 66f, () => QueueSpamUnitId("mortar_squad_81mm"));
+            AddClonedButton(forcesRow1.transform, "CivisBtn_MLRS", "MLRS", 56f, () => QueueSpamUnitId("precision_mlrs_himars"));
+
+            GameObject forcesRow2 = AddLayoutRow(_forcesPageGo.transform, "CivisPage_Forces_Row2", 30f);
+            AddClonedButton(forcesRow2.transform, "CivisBtn_SAM", "SAM", 50f, () => QueueSpamUnitId("sam_site"));
+            AddClonedButton(forcesRow2.transform, "CivisBtn_FPV", "FPV", 46f, () => QueueSpamUnitId("micro_fpv_kamikaze_drone"));
+            AddClonedButton(forcesRow2.transform, "CivisBtn_Recon", "Recon", 58f, () => QueueForcesUnit(CombinedArmsUnitRole.ReconUav));
+            AddClonedButton(forcesRow2.transform, "CivisBtn_Helo", "Helo", 52f, () => QueueSpamUnitId("attack_helicopter"));
+            AddClonedButton(forcesRow2.transform, "CivisBtn_Jet", "Jet", 48f, () => QueueSpamUnitId("jet"));
+            AddClonedButton(forcesRow2.transform, "CivisBtn_Naval", "Naval", 58f, () => QueueSpamUnitId("patrol_boat"));
+
+            GameObject forcesRow3 = AddLayoutRow(_forcesPageGo.transform, "CivisPage_Forces_Row3", 30f);
+            AddClonedButton(forcesRow3.transform, "CivisBtn_Spam", "UnitSpam", 84f, QueueForcesSpam);
+            AddClonedButton(forcesRow3.transform, "CivisBtn_Rally", "Rally", 58f,
                 () => { if (_mod.GodTool != null) { _mod.GodTool.Mode = CivisMapToolMode.CommandTroops; SGModAPI.OpenTool(_mod.GodTool); } });
-            AddClonedButton(_forcesPageGo.transform, "CivisBtn_Order", "Order:Army", 78f,
+            AddClonedButton(forcesRow3.transform, "CivisBtn_Order", "Order:Army", 84f,
                 () => SGModAPI.Notify("Command mode: LMB/box select, RMB move, A+RMB attack-move.", 3f));
+            AddClonedButton(forcesRow3.transform, "CivisBtn_Deleg", "Deleg:Manual", 108f, CycleDelegationMask);
+            AddClonedButton(forcesRow3.transform, "CivisBtn_Diff", "AI:Standard", 112f, CycleDifficultyTier);
 
             // God/Map page: territory overlay and sandbox shortcuts.
             _godPageGo = AddLayoutRow(_civisSubBarGo.transform, "CivisPage_God", 30f);
@@ -725,6 +919,91 @@ namespace Civis.Metropolis.Mod
 
             int count = _mod.FullWarfareBridge.EnqueueQuickSpam();
             SGModAPI.Notify("Queued " + count + " unit batches from CivisLedger stock.", 3f);
+        }
+
+        private void QueueSpamUnitId(string unitId)
+        {
+            if (_mod.FullWarfareBridge == null)
+            {
+                SGModAPI.Notify("Full Warfare production not ready.", 3f);
+                return;
+            }
+
+            _mod.FullWarfareBridge.EnqueueQuickSpam(unitId, repeat: true);
+            SGModAPI.Notify("Queued " + unitId + " production (CivisLedger stock, repeat).", 2.5f);
+        }
+
+        private void CycleDelegationMask()
+        {
+            GodSandboxSettings settings = _mod.Controller != null ? _mod.Controller.SandboxSettings : null;
+            if (settings == null)
+            {
+                SGModAPI.Notify("Sandbox settings not ready.", 2.5f);
+                return;
+            }
+
+            DelegationMask next;
+            switch (settings.Delegation)
+            {
+                case DelegationMask.Manual: next = DelegationMask.MayorBot; break;
+                case DelegationMask.MayorBot: next = DelegationMask.PresidentBot; break;
+                case DelegationMask.PresidentBot: next = DelegationMask.GeneralBot; break;
+                default: next = DelegationMask.Manual; break;
+            }
+            settings.Delegation = next;
+            RefreshDelegationLabels(next, settings.DifficultyTier);
+            SGModAPI.Notify("Delegation: " + next, 2.5f);
+        }
+
+        private void CycleDifficultyTier()
+        {
+            GodSandboxSettings settings = _mod.Controller != null ? _mod.Controller.SandboxSettings : null;
+            if (settings == null)
+            {
+                SGModAPI.Notify("Sandbox settings not ready.", 2.5f);
+                return;
+            }
+
+            AiDifficultyTier next = settings.DifficultyTier == AiDifficultyTier.Standard
+                ? AiDifficultyTier.Tactical
+                : settings.DifficultyTier == AiDifficultyTier.Tactical
+                    ? AiDifficultyTier.GrandCommander
+                    : AiDifficultyTier.Standard;
+            settings.DifficultyTier = next;
+            RefreshDelegationLabels(settings.Delegation, next);
+            SGModAPI.Notify("AI difficulty: " + next, 2.5f);
+        }
+
+        private void RefreshDelegationLabels(DelegationMask mask, AiDifficultyTier tier)
+        {
+            SetButtonLabel("CivisBtn_Deleg", "Deleg:" + mask);
+            SetButtonLabel("CivisBtn_Diff", "AI:" + tier);
+        }
+
+        private void SetButtonLabel(string buttonName, string label)
+        {
+            if (_forcesPageGo == null)
+            {
+                return;
+            }
+
+            Transform found = _forcesPageGo.transform.Find(buttonName);
+            if (found == null && _forcesPageGo.transform.childCount > 0)
+            {
+                // Buttons live in layout rows; search one level down.
+                for (int i = 0; i < _forcesPageGo.transform.childCount && found == null; i++)
+                {
+                    found = _forcesPageGo.transform.GetChild(i).Find(buttonName);
+                }
+            }
+            if (found != null)
+            {
+                TextMeshProUGUI tmp = found.GetComponentInChildren<TextMeshProUGUI>(true);
+                if (tmp != null)
+                {
+                    tmp.text = label;
+                }
+            }
         }
 
         private readonly List<uint> _polityOptionIds = new List<uint>();
