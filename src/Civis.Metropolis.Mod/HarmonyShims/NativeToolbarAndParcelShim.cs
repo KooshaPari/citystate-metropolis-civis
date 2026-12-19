@@ -162,6 +162,21 @@ namespace Civis.Metropolis.Mod.HarmonyShims
                     failed++;
                 }
 
+                // Detached Civis parcels have no native selection LineRenderer. Prefix the
+                // private Raycaster.HoverLot so null renderers never reach vanilla code.
+                if (PatchMethodByName(
+                    typeof(Raycaster),
+                    "HoverLot",
+                    prefix: nameof(HoverLot_Prefix),
+                    postfix: null))
+                {
+                    patched++;
+                }
+                else
+                {
+                    failed++;
+                }
+
                 StatusSummary = failed == 0
                     ? ("HEALTHY (" + patched + "/" + (patched + failed) + " patches)")
                     : ("DEGRADED (" + patched + "/" + (patched + failed) + " patches)");
@@ -296,7 +311,36 @@ namespace Civis.Metropolis.Mod.HarmonyShims
                 return candidate.ReturnType == typeof(void) && ps.Length <= 2;
             }
 
+            if (targetType == typeof(Raycaster) && string.Equals(candidate.Name, "HoverLot", StringComparison.Ordinal))
+            {
+                // Vanilla observed: void HoverLot(LotUnit). Prefix consumes the argument.
+                return candidate.ReturnType == typeof(void) && ps.Length == 1 && ps[0].ParameterType == typeof(LotUnit);
+            }
+
             return false;
+        }
+
+        private static bool HoverLot_Prefix(Raycaster __instance, LotUnit lot)
+        {
+            // Detached lots are not in LotManager.lots and never received CreateOutline.
+            // Installing an inert renderer here keeps the vanilla hover toggle safe without
+            // drawing a selection outline around a GPU-instanced parcel.
+            try
+            {
+                if (lot != null && lot.lineRenderer == null)
+                {
+                    LineRenderer line = lot.gameObject.AddComponent<LineRenderer>();
+                    line.enabled = false;
+                    line.positionCount = 0;
+                    lot.lineRenderer = line;
+                }
+            }
+            catch
+            {
+                // Fail-soft: a broken hover outline must never stop the game update loop.
+            }
+
+            return true;
         }
 
         private static string DescribeMethodParams(MethodInfo method)

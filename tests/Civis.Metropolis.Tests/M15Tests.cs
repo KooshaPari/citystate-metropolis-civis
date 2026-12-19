@@ -17,6 +17,7 @@ namespace Civis.Metropolis.Tests
             run("M15_TryClaimAdjacentTile_ValidatesAdjacencyWaterForeignAndFunds", () => TestTryClaimAdjacentTile(repoRoot));
             run("M15_PolityDevelopmentEngine_StarterCampsDailyGrowthAndCaps", () => TestPolityDevelopmentEngine(repoRoot));
             run("M15_PolityDevelopmentEngine_ObeysAiAutonomyDisabled", () => TestPolityDevelopmentAiDisabled(repoRoot));
+            run("M15_PolityDevelopmentEngine_CompactsLeakedSitesBelowSaveCapacity", () => TestWorldSiteCapCompaction(repoRoot));
             run("M15_MapModesAndDescribeTileAt_AllModesAndHoverStrings", () => TestMapModesAndDescribeTileAt(repoRoot));
             run("M15_SaveCodec_RoundTripSettlementStates_PreventsDuplicateCamps_AndM1Compat", () => TestSaveCodecM15RoundTripAndCompat(repoRoot));
             run("M15_DefectInjection_TerritoryGateAndSettlementCaps", () => TestDefectInjectionM15(repoRoot));
@@ -327,6 +328,54 @@ namespace Civis.Metropolis.Tests
                 Assert(dev.TotalSpendPostedMinor == 0L, "AiAutonomyEnabled=false must spend zero treasury");
             }
 
+            ctrl.World.AssertAllInvariants();
+        }
+
+        private static void TestWorldSiteCapCompaction(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 808UL, cityId: "site-cap-regression");
+            ctrl.DrainPendingBuildOrders();
+
+            uint firstAiPolity = 0u;
+            uint firstAiHq = 0u;
+            foreach (PolityState p in ctrl.World.Polities.Values)
+            {
+                if (p.PolityId != LivingWorldController.PlayerPolityId)
+                {
+                    firstAiPolity = p.PolityId;
+                    firstAiHq = p.HqSiteId;
+                    break;
+                }
+            }
+            Assert(firstAiPolity != 0u && firstAiHq != 0u, "Expected a non-player polity with an HQ site");
+
+            // Simulate the v0.7.0 leak: a long playtest reached 12,451 sites and every
+            // civis-state.dat save failed with the 4096 root-field capacity diagnostic.
+            for (uint id = 20000u; id < 20000u + PolityDevelopmentEngine.MaxWorldSites + 80u; id++)
+            {
+                BaseSiteState leaked = new BaseSiteState
+                {
+                    SiteId = id,
+                    Name = "Leaked FOB #" + id,
+                    Type = SiteType.FOB,
+                    OwnerPolityId = firstAiPolity,
+                    Tile = new TileCoord((int)(id % 16u), (int)((id / 16u) % 16u)),
+                    SupplyLevelBp = 0
+                };
+                ctrl.World.Sites[id] = leaked;
+            }
+            Assert(ctrl.World.Sites.Count > PolityDevelopmentEngine.MaxWorldSites, "Expected an over-capacity leaked world");
+
+            ctrl.AdvanceDay();
+
+            Assert(ctrl.World.Sites.Count <= PolityDevelopmentEngine.MaxWorldSites,
+                "AdvanceDay must compact leaked sites to the save root-field cap, got " + ctrl.World.Sites.Count);
+            Assert(ctrl.World.Sites.ContainsKey(firstAiHq), "Compaction must preserve every polity HQ site");
+            Assert(!ctrl.World.Sites.ContainsKey(20591u), "Compaction must remove newest non-HQ sites to reclaim capacity");
+            Assert(ctrl.World.Sites.Count < 20000u + PolityDevelopmentEngine.MaxWorldSites + 80u,
+                "Compaction must actually delete leaked sites, not merely relabel them");
             ctrl.World.AssertAllInvariants();
         }
 

@@ -177,6 +177,13 @@ namespace Civis.Metropolis.CoreAdapter
         public const int MaxOwnedTilesPerPolity = 24;
         public const int MaxSitesPerPolity = 3;
 
+        /// <summary>
+        /// Hard world-wide site ceiling. The Civis save format owns a fixed root-field
+        /// budget (4096); a long playtest previously leaked to 13,891 sites and made every
+        /// save fail. This is a save-format invariant, not a gameplay tuning value.
+        /// </summary>
+        public const int MaxWorldSites = 512;
+
         public const long DailyIncomePerTileMinor = 4000L;
         public const long DailyIncomePerSiteMinor = 6000L;
         public const long RoadSpurCostMinor = 12000L;
@@ -454,6 +461,11 @@ namespace Civis.Metropolis.CoreAdapter
             var polityIds = new List<uint>(world.Polities.Keys);
             polityIds.Sort();
 
+            // Compact loaded saves that already exceed the root-field budget. Remove the
+            // newest non-HQ sites first so capitals, HQ identity and faction ownership stay
+            // intact; this is idempotent and runs before any new AI expansion can add more.
+            CompactWorldSites(world);
+
             for (int i = 0; i < polityIds.Count; i++)
             {
                 uint pid = polityIds[i];
@@ -564,6 +576,7 @@ namespace Civis.Metropolis.CoreAdapter
                     && state.DevelopmentStage == 3
                     && !state.HasArterialTarget
                     && siteCount < MaxSitesPerPolity
+                    && world.Sites.Count < MaxWorldSites
                     && CanAffordWithReserve(world, polity, OutpostCostMinor)
                     && TryPickFrontierSiteTile(world, polity, state, allowBorderContact, isLandTile, out TileCoord frontierTile))
                 {
@@ -1385,6 +1398,43 @@ namespace Civis.Metropolis.CoreAdapter
 
             world.Sites[siteId] = site;
             return site;
+        }
+
+        /// <summary>
+        /// Drops excess non-HQ sites, newest first, until the world fits the save-field cap.
+        /// Every polity HQ is preserved even in a deliberately hostile test state.
+        /// </summary>
+        private static void CompactWorldSites(CivisWorldState world)
+        {
+            if (world == null || world.Sites == null || world.Sites.Count <= MaxWorldSites)
+            {
+                return;
+            }
+
+            var protectedIds = new HashSet<uint>();
+            foreach (PolityState polity in world.Polities.Values)
+            {
+                if (polity != null && polity.HqSiteId != 0u)
+                {
+                    protectedIds.Add(polity.HqSiteId);
+                }
+            }
+
+            var removable = new List<uint>();
+            foreach (KeyValuePair<uint, BaseSiteState> kv in world.Sites)
+            {
+                if (!protectedIds.Contains(kv.Key))
+                {
+                    removable.Add(kv.Key);
+                }
+            }
+
+            removable.Sort((a, b) => b.CompareTo(a));
+            int toRemove = world.Sites.Count - MaxWorldSites;
+            for (int i = 0; i < removable.Count && toRemove > 0; i++, toRemove--)
+            {
+                world.Sites.Remove(removable[i]);
+            }
         }
 
         private static int EvaluateInterAiDiplomacy(

@@ -244,9 +244,10 @@ namespace Civis.Metropolis.Mod
                 // Pick the actual building set before style picking and BlockDataOf so the
                 // resulting model matches the chosen set and its floor count.
                 BuildingSets fam = Assets._.GetBuildingSets(lu);
+                int chosenIdx = -1;
                 if (fam != null && fam.lod0Sets != null && fam.lod0Sets.Length > 0)
                 {
-                    int chosenIdx = preferredSetIndex >= 0 && preferredSetIndex < fam.lod0Sets.Length
+                    chosenIdx = preferredSetIndex >= 0 && preferredSetIndex < fam.lod0Sets.Length
                         ? preferredSetIndex
                         : PickVettedSetIndex(fam, Mathf.RoundToInt(groundedOrigin.x) * 31 + Mathf.RoundToInt(groundedOrigin.z));
 
@@ -259,6 +260,18 @@ namespace Civis.Metropolis.Mod
 
                 var styleSeed = new Vector2Int(Mathf.RoundToInt(groundedOrigin.x), Mathf.RoundToInt(groundedOrigin.z));
                 lb.PickStyles(lu, styleSeed);
+
+                // PickStyles randomizes data.set[0] against the game's own family. A detached lot
+                // may use a Civis service mapping whose family has fewer lod0Sets than the index
+                // PickStyles chose, so restore the vetted index into the exact family that
+                // VPIGBuildingRecordBuilder and LotBuilding.InstantiateBlocks will read later.
+                if (fam != null && fam.lod0Sets != null && fam.lod0Sets.Length > 0
+                    && chosenIdx >= 0 && chosenIdx < fam.lod0Sets.Length
+                    && fam.lod0Sets[chosenIdx] != null)
+                {
+                    lu.data.set[0] = (byte)chosenIdx;
+                    lu.data.buildingSetID = SGModBuilding.GetID(fam, chosenIdx);
+                }
 
                 lu.data.blockData = lb.BlockDataOf(lu);
                 if (lu.data.blockData == null || lu.data.blockData.Length == 0)
@@ -273,6 +286,17 @@ namespace Civis.Metropolis.Mod
                 if (includeGroundApron)
                 {
                     VPIGGroundManager.RegisterLot(lu);
+                }
+
+                // Detached lots are absent from LotManager.lots, so Raycaster.HoverLot sees a
+                // LotUnit whose lineRenderer was never created. Give it the same inert renderer
+                // that the native path expects before any mouse hover can reach it.
+                if (lu.lineRenderer == null)
+                {
+                    LineRenderer line = go.AddComponent<LineRenderer>();
+                    line.enabled = false;
+                    line.positionCount = 0;
+                    lu.lineRenderer = line;
                 }
 
                 LotBuildingCollision.Build(lu);
