@@ -7,6 +7,13 @@ using Wsii.Civis.Core;
 
 namespace Civis.Metropolis.CoreAdapter
 {
+    public sealed class CivisSaveCapacityException : InvalidOperationException
+    {
+        public CivisSaveCapacityException(string message) : base(message)
+        {
+        }
+    }
+
     public sealed class CivisSaveLoadOptions
     {
         /// <summary>
@@ -100,7 +107,8 @@ namespace Civis.Metropolis.CoreAdapter
             }
 
             CompactLedgerIfNeeded(envelope.World);
-            CompactInventoryIfNeeded(envelope.World);
+            CompactInventoryIfNeeded(envelope.World);
+            EnsureRootFieldCapacity(envelope.World);
             string checksum = KeyedSerializer.WorldChecksum(envelope.World);
             string savedUtc = string.IsNullOrWhiteSpace(envelope.SavedUtc)
                 ? DateTime.UtcNow.ToString("O")
@@ -1081,6 +1089,71 @@ namespace Civis.Metropolis.CoreAdapter
         }
 
 
+        /// <summary>
+        /// Fail-closed pre-serialize capacity check for the pinned Wsii.Civis.Core root block.
+        /// Root field count is computed exactly as CivisWorldState.Save writes it:
+        /// 9 scalars (version, tick, world size, grid dim, 5 next-id keys) + 1 commands block
+        /// + 6 count keys (polities, sites, relations, units, postings, convoys)
+        /// + 5 optional/system blocks (inventory, routes, combat, navy, air)
+        /// = 21 + polities + sites + relations + units + ledger postings + convoys.
+        /// Entity sub-blocks never add root fields, so this is an exact bound independent of
+        /// dictionary iteration order or optional subsystem blocks. Refusing to save is the
+        /// only lossless option: the 4096-field format cannot encode more entities without
+        /// truncation or a save-format change. A clear diagnostic replaces the opaque core
+        /// "KeyedBlock field count exceeds MaxFieldsPerBlock" failure thrown mid-write.
+        /// </summary>
+        public const int RootFixedFieldCount = 21;
+
+        public static int EstimateRootFieldCount(CivisWorldState world)
+        {
+            if (world == null)
+            {
+                throw new ArgumentNullException(nameof(world));
+            }
+
+            long count = RootFixedFieldCount
+                + world.Polities.Count
+                + world.Sites.Count
+                + world.Relations.Count
+                + world.Units.Count
+                + (world.Ledger == null ? 0L : world.Ledger.Postings.Count)
+                + world.Convoys.Count;
+
+            // Return int.MaxValue on impossible overflow instead of wrapping negative.
+            return count > int.MaxValue ? int.MaxValue : (int)count;
+        }
+
+        public static void EnsureRootFieldCapacity(CivisWorldState world, int maxFields = CivisConstants.MaxFieldsPerBlock)
+        {
+            if (world == null)
+            {
+                throw new ArgumentNullException(nameof(world));
+            }
+
+            if (maxFields < 0 || maxFields > CivisConstants.MaxFieldsPerBlock)
+            {
+                throw new ArgumentOutOfRangeException(nameof(maxFields),
+                    "Capacity limit must be between 0 and CivisConstants.MaxFieldsPerBlock.");
+            }
+
+            int estimated = EstimateRootFieldCount(world);
+            if (estimated <= maxFields)
+            {
+                return;
+            }
+
+            throw new CivisSaveCapacityException(
+                "World exceeds Civis save root-field capacity: estimated=" + estimated
+                + ", max=" + maxFields
+                + " (polities=" + world.Polities.Count
+                + ", sites=" + world.Sites.Count
+                + ", relations=" + world.Relations.Count
+                + ", units=" + world.Units.Count
+                + ", ledger=" + (world.Ledger == null ? 0 : world.Ledger.Postings.Count)
+                + ", convoys=" + world.Convoys.Count + ")."
+                + " Compact or shard entities before saving; no lossless format exists at this field count.");
+        }
+
         /// <summary>
         /// Compacts <see cref="CivisWorldState.Ledger"/> postings into deterministic per-owner
         /// balance-preserving rollup postings when the posting count exceeds <paramref name="maxPostings"/>.
