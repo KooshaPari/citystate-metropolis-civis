@@ -69,6 +69,7 @@ namespace Civis.Metropolis.Mod
         private readonly HashSet<string> _materializedParcelKeys = new HashSet<string>();
         private readonly HashSet<string> _materializedRoadKeys = new HashSet<string>();
         private readonly List<LotUnit> _spawnedLots = new List<LotUnit>();
+        private readonly PlacementSpatialIndex _occupied = new PlacementSpatialIndex();
         private static readonly PropertyInfo AiCommittingProperty = typeof(AiSettlementBuilder).GetProperty(
             "IsAiCommitting", BindingFlags.Public | BindingFlags.Static);
         private static readonly float[] RoadSampleTs = { 0f, 0.25f, 0.5f, 0.75f, 1f };
@@ -381,6 +382,8 @@ namespace Civis.Metropolis.Mod
                 return;
             }
 
+            PlacementSpatialIndex.RebuildFromHost(_occupied);
+
             if (_rootGo == null)
             {
                 _rootGo = new GameObject("CivisUrbanPlannedCities");
@@ -418,6 +421,11 @@ namespace Civis.Metropolis.Mod
                     continue;
                 }
 
+                if (!IsFootprintClearOfOccupants(origin, rot, cols, rows))
+                {
+                    continue;
+                }
+
                 // DetachedVpigLotSpawner is the single visual parcel path for this bridge.
                 // AiSettlementBuilder.TrySpawnCoordinatedBuilding would place a second
                 // building at the same coordinates, so it is deliberately not called here.
@@ -437,9 +445,10 @@ namespace Civis.Metropolis.Mod
                     includeGroundApron: true,
                     maxAllowedSlopeMeters: 10.5f);
 
-                if (lu != null)
+                if (lu != null && lu.transform != null)
                 {
                     _spawnedLots.Add(lu);
+                    _occupied.Add(lu.transform.position);
                 }
             }
         }
@@ -596,6 +605,25 @@ namespace Civis.Metropolis.Mod
                 if (IsNearRoad(probes[i], clearanceMeters))
                 {
                     return false;
+                }
+            }
+
+            return true;
+        }
+
+        private bool IsFootprintClearOfOccupants(Vector3 origin, Quaternion rot, int cols, int rows)
+        {
+            Vector3 moveX = rot * Vector3.right * DetachedVpigLotSpawner.CellSizeMeters;
+            Vector3 moveZ = rot * Vector3.forward * DetachedVpigLotSpawner.CellSizeMeters;
+            for (int ix = 0; ix < cols; ix++)
+            {
+                for (int iz = 0; iz < rows; iz++)
+                {
+                    Vector3 probe = origin + moveX * ix + moveZ * iz;
+                    if (_occupied.AnyWithin(probe, DetachedVpigLotSpawner.CellSizeMeters * 0.75f))
+                    {
+                        return false;
+                    }
                 }
             }
 

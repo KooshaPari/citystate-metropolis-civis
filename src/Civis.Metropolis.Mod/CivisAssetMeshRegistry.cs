@@ -424,7 +424,12 @@ namespace Civis.Metropolis.Mod
                     continue;
                 }
 
-                if ((mat.GetTexture("_BaseColorMap") ?? mat.GetTexture("_AlbedoMap")) != null) count++;
+                // Guard HasProperty before GetTexture: Better Lit/Lit has no _BaseColorMap and
+                // Unity logs a warning for every unconditional read (34x in Player.log).
+                Texture albedo = null;
+                if (mat.HasProperty("_BaseColorMap")) albedo = mat.GetTexture("_BaseColorMap");
+                if (albedo == null && mat.HasProperty("_AlbedoMap")) albedo = mat.GetTexture("_AlbedoMap");
+                if (albedo != null) count++;
                 if (mat.GetTexture("_NormalMap") != null) count++;
                 if (mat.GetTexture("_MaskMap") != null) count++;
             }

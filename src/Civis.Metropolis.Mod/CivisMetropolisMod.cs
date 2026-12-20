@@ -26,7 +26,7 @@ namespace Civis.Metropolis.Mod
     /// </summary>
     public sealed class CivisMetropolisMod : SGCodeMod
     {
-        public const string ModVersion = "0.7.1";
+        public const string ModVersion = "0.7.3";
         private const string LogPrefix = "[CivisMetropolis] ";
 
         public static CivisMetropolisMod Instance { get; private set; }
@@ -186,12 +186,13 @@ namespace Civis.Metropolis.Mod
 
                 Sprite toolIcon = LoadToolbarSprite();
                 NativeBottomToolbar = new NativeCivisBottomToolbar(this);
-                if (!NativeBottomToolbar.TryInstall(toolIcon))
+                bool nativeInstalled = NativeBottomToolbar.TryInstall(toolIcon);
+                if (!nativeInstalled)
                 {
-                    SGModAPI.AddToolButton(
-                        toolIcon,
-                        "Civis: Territory & Diplomacy (" + FormatKeyLabel(PanelKey, "F10") + ")",
-                        ToggleCivisTool);
+                    // PR #15: Civis buttons live ONLY in the native ToolManager surfaces.
+                    // Never call SGModAPI.AddToolButton: that routes Civis into ModDock.
+                    // F10 remains the fail-soft toggle through CivisHotkeyController.
+                    Log("[CivisMetropolis] Native toolbar unavailable; Civis reachable via F10 fallback.");
                 }
             }
             catch (Exception ex)
@@ -580,10 +581,16 @@ namespace Civis.Metropolis.Mod
             if (SGModAPI.ActiveTool == GodTool)
             {
                 SGModAPI.CloseTool();
+                NativeBottomToolbar?.SetCivisSubBarActive(false);
             }
             else
             {
                 SGModAPI.OpenTool(GodTool);
+                NativeBottomToolbar?.SetCivisSubBarActive(true);
+                if (ToolManager._ != null)
+                {
+                    ToolManager._.OpenBottomRight(true);
+                }
             }
         }
 

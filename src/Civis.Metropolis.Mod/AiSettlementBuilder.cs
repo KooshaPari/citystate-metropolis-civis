@@ -54,6 +54,7 @@ namespace Civis.Metropolis.Mod
         private readonly List<Set> _fortBuildingSets = new List<Set>();
         private readonly List<Set> _allUsableBuildingSets = new List<Set>();
         private readonly List<LotUnit> _spawnedDetachedLots = new List<LotUnit>();
+        private readonly PlacementSpatialIndex _occupied = new PlacementSpatialIndex();
         private readonly List<object> _vpigPropOwnerKeys = new List<object>();
         private readonly HashSet<string> _spawnedBuildingKeys = new HashSet<string>();
         private CivisAssetMeshRegistry _assetRegistry;
@@ -292,12 +293,20 @@ namespace Civis.Metropolis.Mod
                 return 0;
             }
 
+            // Defer all AI HQ/camp/facility placement until the water mask is loaded,
+            // otherwise viable land sites are committed before underwater rejection works.
+            if (DetachedVpigLotSpawner.WaterDataPending())
+            {
+                return 0;
+            }
+
             if (!_catalogReady)
             {
                 InitializeCatalog();
             }
 
             int executed = 0;
+            PlacementSpatialIndex.RebuildFromHost(_occupied);
             while (executed < maxOrders && _orderQueue.Count > 0)
             {
                 if (RoadTool._ != null && RoadTool._.isBusy)
@@ -752,6 +761,17 @@ namespace Civis.Metropolis.Mod
                         continue;
                     }
 
+                    // Gate every road endpoint and midpoint on the loaded water mask and
+                    // terrain grade before asking SGModEdit to commit the road.
+                    Vector3 mid = Vector3.Lerp(a, b, 0.5f);
+                    if (!DetachedVpigLotSpawner.IsDryGround(a)
+                        || !DetachedVpigLotSpawner.IsDryGround(mid)
+                        || !DetachedVpigLotSpawner.IsDryGround(b)
+                        || !IsRoadGradeWithinBounds(a, mid, b, 10.5f))
+                    {
+                        continue;
+                    }
+
                     bool snappedA = false;
                     bool snappedB = false;
                     int jA = SGModEdit.JunctionAt(a, 2.5f);
@@ -1036,6 +1056,11 @@ namespace Civis.Metropolis.Mod
                 return false;
             }
 
+            if (!IsFootprintClearOfOccupants(origin, rot, cols, rows))
+            {
+                return false;
+            }
+
             byte paletteIdx = (byte)((polityId * 5u + (uint)Math.Abs(salt)) % 12u);
 
             LotUnit lu = DetachedVpigLotSpawner.SpawnDetachedVpigParcel(
@@ -1060,6 +1085,7 @@ namespace Civis.Metropolis.Mod
             }
 
             _spawnedDetachedLots.Add(lu);
+            _occupied.Add(lu.transform.position);
             _spawnedBuildingKeys.Add(dedupKey);
             SpawnedBuildingsCount++;
             chosenSetName = bp.Style + ":" + estate;
@@ -1098,6 +1124,47 @@ namespace Civis.Metropolis.Mod
                 if (IsNearRoad(probes[i], cellSizeMeters))
                 {
                     return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool IsRoadGradeWithinBounds(Vector3 a, Vector3 mid, Vector3 b, float maxSlopeMeters)
+        {
+            try
+            {
+                float ya = SGModEdit.GroundHeight(a);
+                float ym = SGModEdit.GroundHeight(mid);
+                float yb = SGModEdit.GroundHeight(b);
+                float min = Mathf.Min(ya, Mathf.Min(ym, yb));
+                float max = Mathf.Max(ya, Mathf.Max(ym, yb));
+                return max - min <= maxSlopeMeters;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private bool IsFootprintClearOfOccupants(Vector3 origin, Quaternion rot, int cols, int rows)
+        {
+            if (_occupied == null)
+            {
+                return true;
+            }
+
+            Vector3 moveX = rot * Vector3.right * BuildingCellSizeMeters;
+            Vector3 moveZ = rot * Vector3.forward * BuildingCellSizeMeters;
+            for (int ix = 0; ix < cols; ix++)
+            {
+                for (int iz = 0; iz < rows; iz++)
+                {
+                    Vector3 probe = origin + moveX * ix + moveZ * iz;
+                    if (_occupied.AnyWithin(probe, BuildingCellSizeMeters * 0.75f))
+                    {
+                        return false;
+                    }
                 }
             }
 
