@@ -21,8 +21,19 @@ namespace Civis.Metropolis.Mod
     {
         private const float MaxCampSlopeDeltaMeters = 8.5f;
         private const float BuildingCellSizeMeters = 6f;
+        private const float RoadEndpointSnapRadiusMeters = 2.5f;
+        private const float RoadFallbackSnapRadiusMeters = 8f;
+        private const float MinRoadSegmentLengthMeters = 6.5f;
+        private const float MaxRoadGradeDeltaMeters = 10.5f;
+        private const float DroppedRoadLogIntervalSeconds = 5f;
 
         private static readonly float[] RoadSampleTs = { 0f, 0.25f, 0.5f, 0.75f, 1f };
+
+        private readonly HashSet<string> _droppedRoadGaps = new HashSet<string>();
+        private float _lastDroppedRoadLogTime = -100f;
+
+        /// <summary>Planned connected edges that remained unbuildable after the one-time fallback snap.</summary>
+        public IReadOnlyCollection<string> DroppedRoadGaps => _droppedRoadGaps;
 
         private static readonly string[] LandmarkKeywords =
         {
@@ -750,46 +761,50 @@ namespace Civis.Metropolis.Mod
             IsAiCommitting = true;
             try
             {
-                // 1. Connected road segments (snap endpoints within 2.5m to existing RoadIntersections)
+                // 1. Connected road segments. A silently dropped interior edge splits the
+                //    planned graph into fragments, so retry once with a wider junction snap
+                //    before recording a gap. Water mask and grade thresholds are unchanged.
                 for (int i = 0; i < order.RoadSegments.Count; i++)
                 {
                     PlannedRoadSegment seg = order.RoadSegments[i];
-                    Vector3 a = GroundSnap(seg.X0 + offsetX, seg.Z0 + offsetZ);
-                    Vector3 b = GroundSnap(seg.X1 + offsetX, seg.Z1 + offsetZ);
-                    if (!IsDryLand(a) || !IsDryLand(b))
+                    Vector3 plannedA = GroundSnap(seg.X0 + offsetX, seg.Z0 + offsetZ);
+                    Vector3 plannedB = GroundSnap(seg.X1 + offsetX, seg.Z1 + offsetZ);
+
+                    Vector3 a = plannedA;
+                    Vector3 b = plannedB;
+                    bool snappedA = TrySnapRoadEndpoint(plannedA, RoadEndpointSnapRadiusMeters, out a);
+                    bool snappedB = TrySnapRoadEndpoint(plannedB, RoadEndpointSnapRadiusMeters, out b);
+
+                    string dropReason = ValidateRoadSegment(a, b);
+                    if (dropReason == null && IsRoadSegmentTooShort(a, b))
                     {
-                        continue;
+                        dropReason = "too_short";
                     }
 
-                    // Gate every road endpoint and midpoint on the loaded water mask and
-                    // terrain grade before asking SGModEdit to commit the road.
-                    Vector3 mid = Vector3.Lerp(a, b, 0.5f);
-                    if (!DetachedVpigLotSpawner.IsDryGround(a)
-                        || !DetachedVpigLotSpawner.IsDryGround(mid)
-                        || !DetachedVpigLotSpawner.IsDryGround(b)
-                        || !IsRoadGradeWithinBounds(a, mid, b, 10.5f))
+                    // One conservative recovery: widen ONLY the junction snap radius. Never
+                    // relax the water mask or the 10.5m grade safety cap.
+                    if (dropReason != null)
                     {
-                        continue;
+                        Vector3 fallbackA = plannedA;
+                        Vector3 fallbackB = plannedB;
+                        bool fallbackSnappedA = TrySnapRoadEndpoint(fallbackA, RoadFallbackSnapRadiusMeters, out fallbackA);
+                        bool fallbackSnappedB = TrySnapRoadEndpoint(fallbackB, RoadFallbackSnapRadiusMeters, out fallbackB);
+
+                        if ((fallbackSnappedA || fallbackSnappedB)
+                            && ValidateRoadSegment(fallbackA, fallbackB) == null
+                            && !IsRoadSegmentTooShort(fallbackA, fallbackB))
+                        {
+                            a = fallbackA;
+                            b = fallbackB;
+                            snappedA = fallbackSnappedA;
+                            snappedB = fallbackSnappedB;
+                            dropReason = null;
+                        }
                     }
 
-                    bool snappedA = false;
-                    bool snappedB = false;
-                    int jA = SGModEdit.JunctionAt(a, 2.5f);
-                    if (jA >= 0 && SGModEdit.TryGetJunction(jA, out SGModEdit.Junction juncA))
+                    if (dropReason != null)
                     {
-                        a = juncA.center;
-                        snappedA = true;
-                    }
-
-                    int jB = SGModEdit.JunctionAt(b, 2.5f);
-                    if (jB >= 0 && SGModEdit.TryGetJunction(jB, out SGModEdit.Junction juncB))
-                    {
-                        b = juncB.center;
-                        snappedB = true;
-                    }
-
-                    if (Vector2.Distance(new Vector2(a.x, a.z), new Vector2(b.x, b.z)) < 6.5f)
-                    {
+                        RecordDroppedRoadGap(order, i, dropReason);
                         continue;
                     }
 
@@ -1039,8 +1054,13 @@ namespace Civis.Metropolis.Mod
 
             EnsureBuildingsRoot();
 
-            int cols = Mathf.Clamp(bp.FootprintCols, 2, 5);
-            int rows = Mathf.Clamp(bp.FootprintRows, 2, 5);
+            // F2: seeded +/-1 cell jitter breaks the uniform 2x2/3x2 box repetition.
+            // Polity + salt keeps it deterministic across reloads; upper bound -> 8.
+            uint sizeSeed = polityId * 7919u + (uint)Math.Abs(salt) * 104729u;
+            int jitterCols = (int)(sizeSeed % 3u) - 1;
+            int jitterRows = (int)((sizeSeed / 3u) % 3u) - 1;
+            int cols = Mathf.Clamp(bp.FootprintCols + jitterCols, 2, 8);
+            int rows = Mathf.Clamp(bp.FootprintRows + jitterRows, 2, 8);
             byte floors = (byte)Mathf.Clamp(bp.Floors, 1, 8);
             Quaternion rot = Quaternion.Euler(0f, bp.YawDegrees, 0f);
             ResolveEstateAndService(bp.Style, out EstateType estate, out ServiceType service);
@@ -1128,6 +1148,90 @@ namespace Civis.Metropolis.Mod
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// Snaps a planned road endpoint onto the nearest live junction. Returns true only
+        /// when a junction was found, so callers can tell a snapped connection from a raw one.
+        /// </summary>
+        private static bool TrySnapRoadEndpoint(Vector3 point, float radius, out Vector3 snapped)
+        {
+            snapped = point;
+            try
+            {
+                int junctionId = SGModEdit.JunctionAt(point, radius);
+                if (junctionId >= 0 && SGModEdit.TryGetJunction(junctionId, out SGModEdit.Junction junction))
+                {
+                    snapped = junction.center;
+                    return true;
+                }
+            }
+            catch
+            {
+                // Fail-soft: keep the planned endpoint when the host API is unavailable.
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Applies the unchanged dry-land, water-mask and grade gates to a candidate segment.
+        /// Returns null when buildable, otherwise a short reason token for gap diagnostics.
+        /// </summary>
+        private static string ValidateRoadSegment(Vector3 a, Vector3 b)
+        {
+            if (!IsDryLand(a) || !IsDryLand(b))
+            {
+                return "outside_dry_land";
+            }
+
+            Vector3 mid = Vector3.Lerp(a, b, 0.5f);
+            if (!DetachedVpigLotSpawner.IsDryGround(a)
+                || !DetachedVpigLotSpawner.IsDryGround(mid)
+                || !DetachedVpigLotSpawner.IsDryGround(b))
+            {
+                return "water_mask";
+            }
+
+            if (!IsRoadGradeWithinBounds(a, mid, b, MaxRoadGradeDeltaMeters))
+            {
+                return "grade_over_cap";
+            }
+
+            return null;
+        }
+
+        private static bool IsRoadSegmentTooShort(Vector3 a, Vector3 b)
+        {
+            return Vector2.Distance(new Vector2(a.x, a.z), new Vector2(b.x, b.z)) < MinRoadSegmentLengthMeters;
+        }
+
+        /// <summary>
+        /// Records an unbuildable planned edge. Every distinct gap is retained for diagnostics;
+        /// the warning log is rate-limited so a wide failed order cannot flood the console.
+        /// </summary>
+        private void RecordDroppedRoadGap(SettlementBuildOrder order, int segmentIndex, string reason)
+        {
+            string gapKey = order.PolityId + ":" + order.OrderId + ":" + segmentIndex + ":" + reason;
+            _droppedRoadGaps.Add(gapKey);
+
+            try
+            {
+                if (Time.unscaledTime - _lastDroppedRoadLogTime < DroppedRoadLogIntervalSeconds)
+                {
+                    return;
+                }
+
+                _lastDroppedRoadLogTime = Time.unscaledTime;
+            }
+            catch
+            {
+                // No Unity clock in headless harnesses: emit this one warning.
+            }
+
+            _mod?.LogWarning("[CivisMetropolis] Road gap polity=" + order.PolityId
+                + " order=" + order.OrderId + " seg=" + segmentIndex
+                + " reason=" + reason + " (distinct gaps=" + _droppedRoadGaps.Count + ")");
         }
 
         private static bool IsRoadGradeWithinBounds(Vector3 a, Vector3 mid, Vector3 b, float maxSlopeMeters)

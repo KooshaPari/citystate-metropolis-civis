@@ -93,6 +93,11 @@ namespace Civis.Metropolis.Mod
         private const string SidecarFileName = "civis-parcels.json";
         private const float BottomBarButtonStepPx = 104f;
         private const float CivisZoneButtonWidthPx = 58f;
+        // Native SGModUIResources.RowHeight / TextSize (3840x2160 canvas units).
+        private const float NativeRowHeightPx = 64f;
+        private const float NativeFontSizePx = 30f;
+        private const float CloneFontSizePx = 24f;
+        private const float TopButtonRowHeightPx = 64f;
 
         private readonly CivisMetropolisMod _mod;
         private readonly ConditionalWeakTable<LotData, CivisParcelMeta> _parcelMetaTable = new ConditionalWeakTable<LotData, CivisParcelMeta>();
@@ -555,23 +560,36 @@ namespace Civis.Metropolis.Mod
             float minX, float maxX, float refY, Sprite iconSprite, bool iconVisible,
             string toolId, string label, string tooltip, int slot, Action onClick)
         {
-            GameObject go = UnityEngine.Object.Instantiate(templateBtn.gameObject, bottomR);
+            // Native UI clones must keep the destination canvas's local transform. The two-arg
+            // Instantiate overload leaves worldPositionStays=true, which puts the clone at the
+            // template's world z/scale instead of bottom_R's canvas geometry (SGModUIResources
+            // creates every control with worldPositionStays:false).
+            GameObject go = UnityEngine.Object.Instantiate(templateBtn.gameObject, bottomR, false);
             go.name = toolId;
             go.SetActive(true);
             _nativeTopButtons.Add(go);
 
             RectTransform rt = go.GetComponent<RectTransform>();
+            if (rt != null)
+            {
+                // SGModUIResources.Place-equivalent: top-left anchored, explicit canvas-unit
+                // size, unit scale. Keep the sibling x/y from the surrounding native buttons.
+                rt.pivot = new Vector2(0f, 1f);
+                rt.anchorMin = new Vector2(0f, 1f);
+                rt.anchorMax = new Vector2(0f, 1f);
+                rt.localScale = Vector3.one;
+            }
             if (useLayout)
             {
                 go.transform.SetAsLastSibling();
                 if (rt != null)
                 {
                     rt.anchoredPosition = Vector2.zero;
-                    rt.sizeDelta = new Vector2(BottomBarButtonStepPx - 16f, rt.sizeDelta.y);
+                    rt.sizeDelta = new Vector2(BottomBarButtonStepPx - 16f, TopButtonRowHeightPx);
                 }
                 LayoutElement le = go.GetComponent<LayoutElement>() ?? go.AddComponent<LayoutElement>();
                 le.preferredWidth = BottomBarButtonStepPx - 16f;
-                le.preferredHeight = rt != null ? rt.sizeDelta.y : 28f;
+                le.preferredHeight = TopButtonRowHeightPx;
                 le.minWidth = le.preferredWidth;
             }
             else if (rt != null)
@@ -581,14 +599,11 @@ namespace Civis.Metropolis.Mod
                 float stride = minX != float.MaxValue && maxX > minX && maxX != float.MaxValue
                     ? Mathf.Max(BottomBarButtonStepPx, (maxX - minX) / 4f)
                     : BottomBarButtonStepPx;
-                if (rightAnchored || minX == float.MaxValue)
-                {
-                    rt.anchoredPosition = new Vector2(minX - (slot + 1) * stride, refY);
-                }
-                else
-                {
-                    rt.anchoredPosition = new Vector2(maxX + (slot + 1) * stride, refY);
-                }
+                float x = rightAnchored || minX == float.MaxValue
+                    ? minX - (slot + 1) * stride
+                    : maxX + (slot + 1) * stride;
+                rt.anchoredPosition = new Vector2(x, refY);
+                rt.sizeDelta = new Vector2(BottomBarButtonStepPx - 16f, TopButtonRowHeightPx);
 
                 // Widen bottom_R if needed so the leftward buttons are inside its bounds.
                 if (rt.anchoredPosition.x < bottomR.rect.xMin)
@@ -680,7 +695,7 @@ namespace Civis.Metropolis.Mod
                 return;
             }
 
-            _zoningCivisStripGo = AddLayoutRow(zoningParent, "CivisZones", 30f);
+            _zoningCivisStripGo = AddLayoutRow(zoningParent, "CivisZones", NativeRowHeightPx);
             HorizontalLayoutGroup layout = _zoningCivisStripGo.GetComponent<HorizontalLayoutGroup>();
             layout.childAlignment = TextAnchor.MiddleLeft;
             for (int i = 0; i < MilitaryParcels.Length; i++)
@@ -766,7 +781,7 @@ namespace Civis.Metropolis.Mod
                 tmp = txtGo.GetComponent<TextMeshProUGUI>();
             }
             tmp.text = label;
-            tmp.fontSize = 11f;
+            tmp.fontSize = NativeFontSizePx;
             tmp.alignment = TextAlignmentOptions.Center;
             tmp.color = Color.white;
             tmp.enabled = true;
@@ -953,6 +968,7 @@ namespace Civis.Metropolis.Mod
             var row = new GameObject(name, typeof(RectTransform), typeof(HorizontalLayoutGroup));
             row.transform.SetParent(parent, false);
             RectTransform rt = row.GetComponent<RectTransform>();
+            rt.localScale = Vector3.one;
             rt.sizeDelta = new Vector2(0f, height);
             HorizontalLayoutGroup layout = row.GetComponent<HorizontalLayoutGroup>();
             layout.spacing = 4f;
@@ -967,12 +983,16 @@ namespace Civis.Metropolis.Mod
         private GameObject AddClonedButton(Transform parent, string name, string label, float width, Action onClick)
         {
             GameObject go = _templateButtonGo != null
-                ? UnityEngine.Object.Instantiate(_templateButtonGo, parent)
+                ? UnityEngine.Object.Instantiate(_templateButtonGo, parent, false)
                 : new GameObject(name, typeof(RectTransform), typeof(Image), typeof(Button));
             go.transform.SetParent(parent, false);
             go.name = name;
             go.SetActive(true);
             RectTransform rt = go.GetComponent<RectTransform>();
+            rt.pivot = new Vector2(0f, 1f);
+            rt.anchorMin = new Vector2(0f, 1f);
+            rt.anchorMax = new Vector2(0f, 1f);
+            rt.localScale = Vector3.one;
             rt.sizeDelta = new Vector2(width, 28f);
             rt.anchoredPosition = Vector2.zero;
 
@@ -997,7 +1017,7 @@ namespace Civis.Metropolis.Mod
                 tmp = txtGo.GetComponent<TextMeshProUGUI>();
             }
             tmp.text = label;
-            tmp.fontSize = 12f;
+            tmp.fontSize = CloneFontSizePx;
             tmp.alignment = TextAlignmentOptions.Center;
             // Keep the native TMP_FontAsset inherited from the cloned button.
             return go;

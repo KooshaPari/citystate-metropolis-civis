@@ -285,7 +285,8 @@ namespace Civis.Metropolis.Mod
                     MapMode = (_settings != null && !_settings.defaultOverlayVisible) ? CivisMapMode.Off : CivisMapMode.Political
                 };
 
-                ulong seed = DeriveSeedFromCityId(cityId);
+                string runNonce = Guid.NewGuid().ToString("N");
+                ulong seed = DeriveSeedFromCityId(cityId + "|" + runNonce);
                 Controller.InitializeNewWorld(_liveBounds, _activePack, seed, cityId, initialSettings);
 
                 // Auto-claim every tile containing existing player lots, roads, and props

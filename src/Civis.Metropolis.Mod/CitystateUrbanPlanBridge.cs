@@ -74,6 +74,10 @@ namespace Civis.Metropolis.Mod
             "IsAiCommitting", BindingFlags.Public | BindingFlags.Static);
         private static readonly float[] RoadSampleTs = { 0f, 0.25f, 0.5f, 0.75f, 1f };
 
+        private const float PlanRoadSnapRadiusMeters = 2.5f;
+
+        private readonly HashSet<long> _materializedJunctionPairs = new HashSet<long>();
+
         private GameObject _rootGo;
         private bool _disposed;
 
@@ -366,6 +370,7 @@ namespace Civis.Metropolis.Mod
             _spawnedLots.Clear();
             _materializedParcelKeys.Clear();
             _materializedRoadKeys.Clear();
+            _materializedJunctionPairs.Clear();
             _plansByPolity.Clear();
 
             if (_rootGo != null)
@@ -405,8 +410,13 @@ namespace Civis.Metropolis.Mod
                 float cx = p.CenterXMm * 0.001f;
                 float cz = p.CenterZMm * 0.001f;
                 float yawDeg = p.YawMilliDeg * 0.001f;
-                int cols = Mathf.Clamp(Mathf.RoundToInt((p.WidthMm * 0.001f) / DetachedVpigLotSpawner.CellSizeMeters), 2, 6);
-                int rows = Mathf.Clamp(Mathf.RoundToInt((p.DepthMm * 0.001f) / DetachedVpigLotSpawner.CellSizeMeters), 2, 6);
+                // F2: seeded +/-1 cell jitter breaks the 6m-grid quantization that made
+                // every parcel resolve to the same 2-3 cell box. StyleSeed keeps it stable
+                // across save/reload. Clamp upper bound widened to 8 for larger compounds.
+                int jitterCols = (p.StyleSeed % 3) - 1;   // -1 / 0 / +1
+                int jitterRows = ((p.StyleSeed / 3) % 3) - 1;
+                int cols = Mathf.Clamp(Mathf.RoundToInt((p.WidthMm * 0.001f) / DetachedVpigLotSpawner.CellSizeMeters) + jitterCols, 2, 8);
+                int rows = Mathf.Clamp(Mathf.RoundToInt((p.DepthMm * 0.001f) / DetachedVpigLotSpawner.CellSizeMeters) + jitterRows, 2, 8);
                 byte floors = (byte)Mathf.Clamp(p.Stories, 1, 10);
 
                 ResolveEstateAndServiceForZone(p.ZoneKind, out EstateType estate, out ServiceType service);
@@ -487,6 +497,50 @@ namespace Civis.Metropolis.Mod
 
                 Vector3 start = new Vector3(a.XMm * 0.001f, 0f, a.ZMm * 0.001f);
                 Vector3 end = new Vector3(b.XMm * 0.001f, 0f, b.ZMm * 0.001f);
+
+                // Defer until the water mask is loaded; committing plan roads before the
+                // mask is ready is exactly how wet segments get created.
+                if (DetachedVpigLotSpawner.WaterDataPending())
+                {
+                    continue;
+                }
+
+                Vector3 mid = Vector3.Lerp(start, end, 0.5f);
+                if (!DetachedVpigLotSpawner.IsDryGround(start)
+                    || !DetachedVpigLotSpawner.IsDryGround(mid)
+                    || !DetachedVpigLotSpawner.IsDryGround(end))
+                {
+                    continue;
+                }
+
+                // Snap onto existing live junctions and reuse their IDs. Plan roads in a
+                // different coordinate frame would otherwise spawn near-parallel stubs.
+                TrySnapPlanEndpoint(start, out start, out int startJunction);
+                TrySnapPlanEndpoint(end, out end, out int endJunction);
+
+                // Cross-materializer guard: if the live network already has a road through
+                // this segment's midpoint, it was built by ExecuteBuildOrder (or the player).
+                // Skipping avoids the overlapping stubs that split the network visually.
+                try
+                {
+                    if (SGModEdit.RoadAt(Vector3.Lerp(start, end, 0.5f)) >= 0)
+                    {
+                        continue;
+                    }
+                }
+                catch
+                {
+                    // Fail-soft: host API unavailable, continue with junction-pair dedup only.
+                }
+
+                // Dedup against already-materialized junction pairs so the two materializers
+                // cannot lay overlapping roads between the same two live intersections.
+                long pairKey = JunctionPairKey(startJunction, endJunction, start, end);
+                if (!_materializedJunctionPairs.Add(pairKey))
+                {
+                    continue;
+                }
+
                 int width = seg.Class == RoadClass.Arterial ? 12 : 6;
                 byte style = AiSettlementBuilder.FindRoadStyle(width);
                 SGModEdit.StraightHandles(start, end, out Vector3 h0, out Vector3 h1);
@@ -496,8 +550,18 @@ namespace Civis.Metropolis.Mod
                 SetAiCommitting(true);
                 try
                 {
-                    if (SGModEdit.TryAddRoad(start, h0, h1, end, width, style, out _, out _))
+                    if (SGModEdit.TryAddRoad(start, h0, h1, end, width, style,
+                        out SGModEdit.Road addedRoad, out _))
                     {
+                        // Prefer the junctions the host actually assigned to the new road.
+                        if (addedRoad.startJunction >= 0) startJunction = addedRoad.startJunction;
+                        if (addedRoad.endJunction >= 0) endJunction = addedRoad.endJunction;
+                        long committedKey = JunctionPairKey(startJunction, endJunction, start, end);
+                        if (committedKey != pairKey)
+                        {
+                            _materializedJunctionPairs.Add(committedKey);
+                        }
+
                         SGModEdit.Commit();
                     }
                 }
@@ -511,6 +575,57 @@ namespace Civis.Metropolis.Mod
                     TerritoryBuildGateShim.BypassTerritoryGate = previousGate;
                 }
             }
+        }
+
+        /// <summary>
+        /// Snaps a planned plan-road endpoint onto a live junction. Junction IDs are reused
+        /// where available; otherwise a quantized coordinate key keeps dedup deterministic.
+        /// </summary>
+        private static bool TrySnapPlanEndpoint(Vector3 point, out Vector3 snapped, out int junctionId)
+        {
+            snapped = point;
+            junctionId = -1;
+            try
+            {
+                int found = SGModEdit.JunctionAt(point, PlanRoadSnapRadiusMeters);
+                if (found >= 0 && SGModEdit.TryGetJunction(found, out SGModEdit.Junction junction))
+                {
+                    snapped = junction.center;
+                    junctionId = found;
+                    return true;
+                }
+            }
+            catch
+            {
+                // Fail-soft: keep the planned endpoint when the host API is unavailable.
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Stable dedup key for a road between two endpoints. Live junction IDs dominate;
+        /// unsnapped endpoints fall back to 10cm-quantized coordinates (negative-safe).
+        /// </summary>
+        private static long JunctionPairKey(int startJunction, int endJunction, Vector3 start, Vector3 end)
+        {
+            long first = startJunction >= 0
+                ? ((long)startJunction << 32) | 0x80000000L
+                : CoordinateKey(start);
+            long second = endJunction >= 0
+                ? ((long)endJunction << 32) | 0x80000000L
+                : CoordinateKey(end);
+
+            return first <= second
+                ? (first << 1) ^ second
+                : (second << 1) ^ first;
+        }
+
+        private static long CoordinateKey(Vector3 point)
+        {
+            long x = (long)Mathf.RoundToInt(point.x * 10f) & 0xFFFFFFFFL;
+            long z = (long)Mathf.RoundToInt(point.z * 10f) & 0xFFFFFFFFL;
+            return (x << 32) | z;
         }
 
         /// <summary>

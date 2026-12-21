@@ -168,6 +168,115 @@ namespace Civis.Metropolis.Mod
             return false;
         }
 
+        /// <summary>
+        /// F1: deterministic footprint mask for procedurally placed virtual-user lots.
+        /// Guarantees all building cells stay 4-connected and that at least ~55% of a
+        /// lot remains buildable, while carving one seeded notch/courtyard so the massing
+        /// is not a uniform box. Seed = world position + floor count -> stable on reload.
+        /// </summary>
+        public static bool[,] BuildDeterministicMask(int cols, int rows, byte floorsReal, Vector3 groundedOrigin)
+        {
+            var mask = new bool[cols, rows];
+            for (int x = 0; x < cols; x++)
+                for (int z = 0; z < rows; z++)
+                    mask[x, z] = true;
+
+            // Tiny lots and 1xN strips cannot afford a notch without risking disconnect.
+            if (cols < 3 || rows < 3)
+            {
+                return mask;
+            }
+
+            unchecked
+            {
+                int seed = Mathf.RoundToInt(groundedOrigin.x) * 73856093
+                    ^ Mathf.RoundToInt(groundedOrigin.z) * 19349663
+                    ^ floorsReal * 83492791;
+                seed = seed == int.MinValue ? 0 : Mathf.Abs(seed);
+
+                int carveCells = Mathf.Clamp((cols * rows) / 5, 1, Mathf.Max(1, (cols * rows * 2) / 5));
+                int variant = seed % 3;
+                int x0 = seed % cols;
+                int z0 = (seed / cols) % rows;
+
+                if (variant == 0)
+                {
+                    // Corner notch: remove a small rectangle from one corner.
+                    bool fromMinX = (seed & 4) == 0;
+                    bool fromMinZ = (seed & 8) == 0;
+                    int nx = Mathf.Clamp(cols / 2, 1, cols - 1);
+                    int nz = Mathf.Clamp(rows / 2, 1, rows - 1);
+                    for (int x = 0; x < nx; x++)
+                        for (int z = 0; z < nz; z++)
+                            mask[fromMinX ? x : cols - 1 - x, fromMinZ ? z : rows - 1 - z] = false;
+                }
+                else if (variant == 1)
+                {
+                    // Interior light-well courtyard: a single cell on odd footprints,
+                    // otherwise a 1x2 slot. Never touches the boundary ring.
+                    int cx = Mathf.Clamp(x0, 1, cols - 2);
+                    int cz = Mathf.Clamp(z0, 1, rows - 2);
+                    mask[cx, cz] = false;
+                    if (carveCells > 1 && cols > 3)
+                    {
+                        mask[Mathf.Clamp(cx + 1, 1, cols - 2), cz] = false;
+                    }
+                }
+                else
+                {
+                    // Edge setback: remove a short run along one side, leaving the
+                    // opposite side and both corners intact for connectivity.
+                    int run = Mathf.Clamp(carveCells, 1, Mathf.Max(1, cols - 2));
+                    int start = Mathf.Clamp(x0, 0, Mathf.Max(0, cols - run));
+                    bool north = (seed & 16) == 0;
+                    for (int x = start; x < start + run; x++)
+                    {
+                        mask[x, north ? 0 : rows - 1] = false;
+                    }
+                }
+
+                // Safety: never all-free and never below ~55% building coverage.
+                int built = 0;
+                for (int x = 0; x < cols; x++)
+                    for (int z = 0; z < rows; z++)
+                        if (mask[x, z]) built++;
+
+                if (built * 2 < cols * rows)
+                {
+                    for (int x = 0; x < cols; x++)
+                        for (int z = 0; z < rows; z++)
+                            mask[x, z] = true;
+                }
+            }
+
+            return mask;
+        }
+
+        /// <summary>
+        /// F1: seeded podium/tower selector. Keeps the center of the footprint tall
+        /// and drops one floor on seeded perimeter cells, producing a stepped profile.
+        /// </summary>
+        public static bool IsPodiumCell(int x, int z, int cols, int rows, byte floorsReal, Vector3 groundedOrigin)
+        {
+            if (floorsReal <= 1)
+            {
+                return false;
+            }
+
+            unchecked
+            {
+                int seed = Mathf.RoundToInt(groundedOrigin.x) * unchecked((int)2246822519u)
+                    ^ Mathf.RoundToInt(groundedOrigin.z) * unchecked((int)3266489917u)
+                    ^ (x + 1) * 668265263
+                    ^ (z + 1) * 374761393;
+                seed = seed == int.MinValue ? 0 : Mathf.Abs(seed);
+                int cx = (cols - 1) / 2;
+                int cz = (rows - 1) / 2;
+                bool onPerimeter = x == 0 || z == 0 || x == cols - 1 || z == rows - 1;
+                return onPerimeter && !(x == cx && z == cz) && (seed & 3) != 0;
+            }
+        }
+
         public static int PickVettedSetIndex(BuildingSets family, int seed)
         {
             if (family == null || family.lod0Sets == null || family.lod0Sets.Length == 0)
@@ -287,6 +396,15 @@ namespace Civis.Metropolis.Mod
             wallPaletteIndex = ClampWallPaletteIndex(wallPaletteIndex);
 
             Vector3 groundedOrigin = new Vector3(originWorld.x, baseY, originWorld.z);
+
+            // F1: when no explicit mask is supplied, synthesize a seeded footprint with
+            // courtyards/notches so virtual-user buildings are not all solid boxes.
+            // The caller's floorsReal doubles as part of the seed so taller/shorter lots
+            // on the same coordinates still differ. Kept deterministic for save reloads.
+            if (buildMask == null)
+            {
+                buildMask = BuildDeterministicMask(cols, rows, floorsReal, groundedOrigin);
+            }
             var go = new GameObject(string.IsNullOrWhiteSpace(name) ? "CivisDetachedVpigLot" : name);
             if (parent != null)
             {
@@ -338,9 +456,13 @@ namespace Civis.Metropolis.Mod
                         Vector3 cellPos = groundedOrigin + moveX * x + moveZ * z;
                         cellPos.y = baseY;
                         var tile = new LotTile((sbyte)x, (sbyte)z, cellPos);
-                        bool isBldg = buildMask == null || buildMask[x, z];
+                        bool isBldg = buildMask[x, z];
                         tile.type = isBldg ? (byte)TileType.Building : (byte)TileType.Free;
-                        tile.level = floorsReal;
+                        // Seeded podium/tower step: a subset of cells is one floor lower
+                        // than the rest, giving each lot a legible massing profile.
+                        tile.level = (byte)(isBldg && IsPodiumCell(x, z, cols, rows, floorsReal, groundedOrigin)
+                            ? Mathf.Max(1, floorsReal - 1)
+                            : floorsReal);
                         ld.grid[x, z] = tile;
                     }
                 }
@@ -360,9 +482,14 @@ namespace Civis.Metropolis.Mod
                 int chosenIdx = -1;
                 if (fam != null && fam.lod0Sets != null && fam.lod0Sets.Length > 0)
                 {
+                    // F3: wallPaletteIndex is derived from the caller's StyleSeed/polity+salt,
+                    // so mixing it in stops identical-coordinate lots from picking the same
+                    // building family every load. ABI set[0] restore below is unchanged.
+                    int setSeed = (Mathf.RoundToInt(groundedOrigin.x) * 31
+                        + Mathf.RoundToInt(groundedOrigin.z)) ^ wallPaletteIndex;
                     chosenIdx = preferredSetIndex >= 0 && preferredSetIndex < fam.lod0Sets.Length
                         ? preferredSetIndex
-                        : PickVettedSetIndex(fam, Mathf.RoundToInt(groundedOrigin.x) * 31 + Mathf.RoundToInt(groundedOrigin.z));
+                        : PickVettedSetIndex(fam, setSeed);
 
                     if (chosenIdx >= 0 && chosenIdx < fam.lod0Sets.Length)
                     {

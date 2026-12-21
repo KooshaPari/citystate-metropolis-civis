@@ -328,23 +328,47 @@ namespace Civis.Metropolis.Mod.HarmonyShims
                     return true;
                 }
 
+                // Defer dry-ground rejection until the water mask is loaded. IsDryGround
+                // cannot give a meaningful verdict while the mask is pending, so skip only
+                // the new check; the existing territory gate below stays unchanged.
+                bool checkDryGround = !DetachedVpigLotSpawner.WaterDataPending();
+
                 if (_roadCursorAnchor != null)
                 {
                     RoadAnchor cursor = _roadCursorAnchor(__instance);
-                    if (cursor != null && !IsPointAllowed(cursor.splinePoint.position, onCommit: true, out BuildPermissionResult cursorRes))
+                    if (cursor != null)
                     {
-                        NotifyBlocked(cursorRes);
-                        return false;
+                        Vector3 cursorPos = cursor.splinePoint.position;
+                        if (checkDryGround && !DetachedVpigLotSpawner.IsDryGround(cursorPos))
+                        {
+                            NotifyRateLimited("Cannot start/stop a road on water.", playWrongSfx: true);
+                            return false;
+                        }
+
+                        if (!IsPointAllowed(cursorPos, onCommit: true, out BuildPermissionResult cursorRes))
+                        {
+                            NotifyBlocked(cursorRes);
+                            return false;
+                        }
                     }
                 }
 
                 if (__instance.pointToSet == 2)
                 {
-                    if (__instance.start != null
-                        && !IsPointAllowed(__instance.start.splinePoint.position, onCommit: true, out BuildPermissionResult startRes))
+                    if (__instance.start != null)
                     {
-                        NotifyBlocked(startRes);
-                        return false;
+                        Vector3 startPos = __instance.start.splinePoint.position;
+                        if (checkDryGround && !DetachedVpigLotSpawner.IsDryGround(startPos))
+                        {
+                            NotifyRateLimited("Cannot start/stop a road on water.", playWrongSfx: true);
+                            return false;
+                        }
+
+                        if (!IsPointAllowed(startPos, onCommit: true, out BuildPermissionResult startRes))
+                        {
+                            NotifyBlocked(startRes);
+                            return false;
+                        }
                     }
 
                     if (__instance.helperRoad != null)
@@ -353,6 +377,12 @@ namespace Civis.Metropolis.Mod.HarmonyShims
                         for (int i = 0; i < samples.Length; i++)
                         {
                             Vector3 pt = __instance.helperRoad.EvaluatePosition(samples[i]);
+                            if (checkDryGround && !DetachedVpigLotSpawner.IsDryGround(pt))
+                            {
+                                NotifyRateLimited("Cannot start/stop a road on water.", playWrongSfx: true);
+                                return false;
+                            }
+
                             if (!IsPointAllowed(pt, onCommit: true, out BuildPermissionResult midRes))
                             {
                                 NotifyBlocked(midRes);
