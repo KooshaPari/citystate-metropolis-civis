@@ -1351,9 +1351,10 @@ namespace Civis.Metropolis.Mod
             {
                 // Arm native LotTool so players zone a real road-snapped parcel.
                 // The shim stamps the active Civis slot onto the live lot preview/build.
+                // "Lot" is the valid native token; decompiled ToolManager.SwitchTool has no LotTool case.
                 if (ToolManager._ != null)
                 {
-                    ToolManager._.SwitchTool("LotTool");
+                    ToolManager._.SwitchTool("Lot");
                     NativeToolbarAndParcelShim.SetActiveMilitaryParcelSlot(def.Slot);
                     SGModAPI.Notify("Civis Parcel Ready: " + def.DisplayName + " (native zoning armed)", 3f);
                     return;

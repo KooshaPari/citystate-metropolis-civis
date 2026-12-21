@@ -42,7 +42,9 @@ namespace Civis.Metropolis.Mod
 
             if (length <= 0)
             {
-                return (byte)(index % 12u);
+                // Fail closed: % 12u reintroduced the original out-of-bounds bug when
+                // the palette is not populated yet. Palette slot 0 is always valid.
+                return 0;
             }
 
             return (byte)(index % (uint)length);
@@ -321,11 +323,11 @@ namespace Civis.Metropolis.Mod
                     booleans = new bool[12],
                     colors = new (byte, byte)[5]
                     {
-                        (wallPaletteIndex, byte.MaxValue),
-                        (byte.MaxValue, byte.MaxValue),
-                        (wallPaletteIndex, byte.MaxValue),
-                        (byte.MaxValue, byte.MaxValue),
-                        (byte.MaxValue, byte.MaxValue)
+                        (ClampWallPaletteIndex(wallPaletteIndex), byte.MaxValue),
+                        (ClampWallPaletteIndex(byte.MaxValue), byte.MaxValue),
+                        (ClampWallPaletteIndex(wallPaletteIndex), byte.MaxValue),
+                        (ClampWallPaletteIndex(byte.MaxValue), byte.MaxValue),
+                        (ClampWallPaletteIndex(byte.MaxValue), byte.MaxValue)
                     }
                 };
 
@@ -391,7 +393,22 @@ namespace Civis.Metropolis.Mod
                     return null;
                 }
 
-                ColorManager.PickFacadeColors(lu);
+                // PickFacadeColors indexes the game's wall palette directly. If a palette
+                // mismatch still throws, zero every wall slot and retry once before letting
+                // the outer catch rate-limit the failure. This keeps the 5-log rate limit intact.
+                try
+                {
+                    ColorManager.PickFacadeColors(lu);
+                }
+                catch (IndexOutOfRangeException)
+                {
+                    for (int c = 0; c < lu.data.colors.Length; c++)
+                    {
+                        lu.data.colors[c].Item1 = 0;
+                    }
+
+                    ColorManager.PickFacadeColors(lu);
+                }
 
                 VPIGBuildingManager.RegisterLot(lu);
                 if (includeGroundApron)

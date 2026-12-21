@@ -565,6 +565,23 @@ namespace Civis.Metropolis.Mod
                 supplySites = 1;
             }
 
+            // IFV anti-stall floor: the player/HQ polity must be able to advance
+            // tracked_ifv even when no facility matches the industrial/supply keywords.
+            // Bound the floor to one site per resource so it stays consistent with the
+            // existing daily rates and ReplenishmentCapPerResource.
+            if (polityId == LivingWorldController.PlayerPolityId)
+            {
+                if (industrialSites < 1)
+                {
+                    industrialSites = 1;
+                }
+
+                if (supplySites < 1)
+                {
+                    supplySites = 1;
+                }
+            }
+
             // PR #15: passive replenishment must be backed by the authoritative economy.
             // Grant only what the ledger/inventory snapshot can actually fund, then move the
             // credit baseline up by the same amount so the mirror cannot double-credit it.
