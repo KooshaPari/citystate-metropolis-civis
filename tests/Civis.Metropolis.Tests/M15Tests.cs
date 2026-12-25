@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using Civis.Metropolis.CoreAdapter;
 using Civis.Metropolis.CoreAdapter.Economy;
@@ -33,6 +34,7 @@ namespace Civis.Metropolis.Tests
 
             run("M2M3_SaveCodec_CompactsLargeLedger_PreventsMaxFieldsPerBlockOverflow", () => TestSaveCodecLargeLedgerCompaction(repoRoot));
             run("M2M3_SaveCodec_RejectsRootFieldOverflow_WithCapacityDiagnostic", () => TestSaveCodecRootFieldGuard(repoRoot));
+            run("V074_SaveCodec_ChunksUrbanStateAboveMaxFieldsPerBlock_AndKeepsLegacyCompat", () => TestSaveCodecUrbanStateChunking(repoRoot));
         }
 
         private static void Assert(bool condition, string message)
@@ -1295,6 +1297,207 @@ namespace Civis.Metropolis.Tests
                 && restored.World.Sites.Count == ctrl.World.Sites.Count
                 && restored.World.Relations.Count == ctrl.World.Relations.Count,
                 "Round-trip after guard must preserve polities, sites and relations.");
+        }
+
+        private static void TestSaveCodecUrbanStateChunking(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 20261225UL, cityId: "urban-chunking");
+
+            const int planCount = 4200;
+            const int damageCount = 4103;
+            const int lotDamageCount = 4200;
+            const int checkpointCount = 4200;
+            var urban = new CivisUrbanPersistenceState();
+            for (int i = 0; i < planCount; i++)
+            {
+                urban.Plans.Add(new PersistedUrbanPlan
+                {
+                    PolityId = LivingWorldController.PlayerPolityId + (uint)(i % 7),
+                    Personality = i % 5,
+                    CurrentPhase = i % 4,
+                    AnchorXMm = i * 10,
+                    AnchorZMm = -i * 7,
+                    AxisYawMilliDeg = i % 360000,
+                    Junctions = new List<PersistedUrbanJunction> { new PersistedUrbanJunction { JunctionId = i, XMm = i, ZMm = i + 1, ElevationMm = i + 2 } },
+                    Roads = new List<PersistedUrbanRoad> { new PersistedUrbanRoad { SegmentId = i, JunctionA = i, JunctionB = i + 1, Class = i % 3, WidthMm = 12000 + i, MaxGradeBp = i % 1200, Phase = i % 4 } },
+                    Parcels = new List<PersistedUrbanParcel> { new PersistedUrbanParcel { ParcelId = i, PolityId = i % 7, ZoneKind = i % 4, FacilityRole = i % 3, CenterXMm = i * 3, CenterZMm = i * 5, WidthMm = 1000 + i, DepthMm = 2000 + i, YawMilliDeg = i % 360000, Stories = 1 + i % 6, StyleSeed = i % 11, NeedsPerimeterFence = i % 2 == 0, FrontingSegmentId = i, Phase = i % 4 } }
+                });
+            }
+
+            for (uint i = 0; i < damageCount; i++)
+            {
+                urban.PolityDamageBp[100000u + i] = (int)i;
+            }
+
+            for (int i = 0; i < lotDamageCount; i++)
+            {
+                urban.DamagedLots.Add(new PersistedUrbanLotDamage
+                {
+                    LotId = i + 1,
+                    OwnerPolityId = LivingWorldController.PlayerPolityId + (uint)(i % 7),
+                    TileX = i % 23,
+                    TileY = i / 23,
+                    BaseOutputCapacity = 100 + i,
+                    BaseHousingCapacity = 10 + i,
+                    BaseSteelPartsCost = 5 + i,
+                    BaseLaborUnits = 2 + i,
+                    StructuralHpBp = 10000 - i
+                });
+            }
+
+            for (int i = 0; i < checkpointCount; i++)
+            {
+                urban.Checkpoints.Add(new PersistedBorderCheckpoint
+                {
+                    CheckpointId = "cp_" + i.ToString(CultureInfo.InvariantCulture),
+                    OwnerPolityId = LivingWorldController.PlayerPolityId + (uint)(i % 7),
+                    RoadSlotId = i,
+                    TileX = i % 23,
+                    TileY = i / 23,
+                    GateMode = i % 3,
+                    TollRateMinorPerVehicle = 1000L + i,
+                    HasGuardTowerSupport = i % 2 == 0,
+                    HasAntiTankObstacles = i % 3 == 0,
+                    IntegrityBp = 10000 - i,
+                    GuardTowerCount = i % 4,
+                    PerimeterWallSegments = i % 5,
+                    BunkerCount = i % 6,
+                    DragonsTeethCount = i % 7,
+                    CumulativeTollRevenueMinor = 50000L + i,
+                    CumulativeVehiclesPassed = 300L + i,
+                    CumulativeVehiclesBlocked = 10L + i
+                });
+            }
+
+            var envelope = new CivisMetropolisSaveEnvelope
+            {
+                FormatVersion = CivisMetropolisSaveCodec.CurrentFormatVersion,
+                ModVersion = "0.7.4",
+                CoreCommitSha = CoreSelfCheck.PinnedCoreCommitSha,
+                ActivePackId = pack.PackId,
+                MapWorldSizeMeters = ctrl.Bounds.WorldSizeMeters,
+                MapGridDimension = ctrl.Grid.GridDimension,
+                MapIsExtended = ctrl.Bounds.IsExtendedMap,
+                MapBounds = ctrl.Bounds,
+                GodSandbox = ctrl.SandboxSettings.Clone(),
+                SettlementStates = ctrl.SnapshotSettlementStates(),
+                UrbanState = urban,
+                World = ctrl.World
+            };
+
+            byte[] bytes = CivisMetropolisSaveCodec.Serialize(envelope);
+            CivisMetropolisSaveEnvelope restored = CivisMetropolisSaveCodec.Deserialize(bytes, CivisSaveLoadOptions.StrictTest());
+            CivisUrbanPersistenceState u = restored.UrbanState;
+            Assert(u.Plans.Count == planCount, "Chunked plans lost: " + u.Plans.Count);
+            Assert(u.Plans[0].PolityId == urban.Plans[0].PolityId
+                && u.Plans[0].AnchorXMm == urban.Plans[0].AnchorXMm
+                && u.Plans[0].Junctions.Count == 1 && u.Plans[0].Junctions[0].JunctionId == 0
+                && u.Plans[0].Roads.Count == 1 && u.Plans[0].Roads[0].SegmentId == 0
+                && u.Plans[0].Parcels.Count == 1 && u.Plans[0].Parcels[0].ParcelId == 0,
+                "First plan details lost across chunk boundary.");
+            int midPlan = CivisMetropolisSaveCodec.MaxUrbanStateEntriesPerChunk + 5;
+            Assert(u.Plans[midPlan].AxisYawMilliDeg == urban.Plans[midPlan].AxisYawMilliDeg
+                && u.Plans[midPlan].Parcels[0].StyleSeed == urban.Plans[midPlan].Parcels[0].StyleSeed,
+                "Plan across chunk boundary mismatch.");
+            Assert(u.Plans[planCount - 1].AnchorZMm == urban.Plans[planCount - 1].AnchorZMm,
+                "Last plan details lost.");
+
+            Assert(u.PolityDamageBp.Count == damageCount,
+                "Chunked PolityDamageBp lost: " + u.PolityDamageBp.Count);
+            Assert(u.PolityDamageBp[100000u] == 0
+                && u.PolityDamageBp[100000u + 1536u] == 1536
+                && u.PolityDamageBp[100000u + (uint)(damageCount - 1)] == damageCount - 1,
+                "PolityDamageBp values mismatch across chunk boundaries.");
+
+            Assert(u.DamagedLots.Count == lotDamageCount, "Chunked DamagedLots lost: " + u.DamagedLots.Count);
+            Assert(u.DamagedLots[0].LotId == 1 && u.DamagedLots[0].StructuralHpBp == 10000
+                && u.DamagedLots[midPlan].LotId == midPlan + 1 && u.DamagedLots[midPlan].StructuralHpBp == 10000 - midPlan
+                && u.DamagedLots[lotDamageCount - 1].LotId == lotDamageCount,
+                "DamagedLots values mismatch across chunk boundaries.");
+
+            Assert(u.Checkpoints.Count == checkpointCount, "Chunked Checkpoints lost: " + u.Checkpoints.Count);
+            Assert(u.Checkpoints[0].CheckpointId == "cp_0"
+                && u.Checkpoints[midPlan].CheckpointId == "cp_" + midPlan.ToString(CultureInfo.InvariantCulture)
+                && u.Checkpoints[midPlan].CumulativeTollRevenueMinor == 50000L + midPlan
+                && u.Checkpoints[checkpointCount - 1].CheckpointId == "cp_" + (checkpointCount - 1).ToString(CultureInfo.InvariantCulture),
+                "Checkpoints values mismatch across chunk boundaries.");
+
+            // Legacy unchunked payloads must still deserialize with zero data loss.
+            using (var stream = new MemoryKeyedStream())
+            {
+                stream.Write(0x4D535643u);
+                var header = new KeyedBlockWriter();
+                header.WriteInt32(CivisMetropolisSaveCodec.FormatVersionKey, CivisMetropolisSaveCodec.CurrentFormatVersion);
+                header.WriteString("mod_version", "0.7.3");
+                header.WriteString("world_checksum", KeyedSerializer.WorldChecksum(ctrl.World));
+                header.WriteBlock("urban_state", us =>
+                {
+                    us.WriteInt32("plan_count", 1);
+                    us.WriteBlock("p_0", pb =>
+                    {
+                        pb.WriteUInt32("polity_id", LivingWorldController.PlayerPolityId);
+                        pb.WriteInt32("personality", 2);
+                        pb.WriteInt32("phase", 3);
+                        pb.WriteInt32("anchor_x", 42);
+                        pb.WriteInt32("anchor_z", 84);
+                        pb.WriteInt32("axis_yaw", 90000);
+                        pb.WriteInt32("junction_count", 0);
+                        pb.WriteInt32("road_count", 0);
+                        pb.WriteInt32("parcel_count", 0);
+                    });
+                    us.WriteInt32("damage_count", 1);
+                    us.WriteUInt32("d_0", 321u);
+                    us.WriteInt32("v_0", 777);
+                    us.WriteInt32("lot_damage_count", 1);
+                    us.WriteBlock("l_0", lb =>
+                    {
+                        lb.WriteInt32("lot_id", 17);
+                        lb.WriteUInt32("owner", LivingWorldController.PlayerPolityId);
+                        lb.WriteInt32("tile_x", 3);
+                        lb.WriteInt32("tile_y", 4);
+                        lb.WriteInt32("out", 11);
+                        lb.WriteInt32("house", 12);
+                        lb.WriteInt32("steel", 13);
+                        lb.WriteInt32("labor", 14);
+                        lb.WriteInt32("hp_bp", 9876);
+                    });
+                    us.WriteInt32("checkpoint_count", 1);
+                    us.WriteBlock("c_0", cb =>
+                    {
+                        cb.WriteString("id", "legacy_cp");
+                        cb.WriteUInt32("owner", LivingWorldController.PlayerPolityId);
+                        cb.WriteInt32("road_slot", 5);
+                        cb.WriteInt32("tile_x", 6);
+                        cb.WriteInt32("tile_y", 7);
+                        cb.WriteInt32("gate", 1);
+                        cb.WriteInt64("toll_rate", 91L);
+                        cb.WriteBool("tower", true);
+                        cb.WriteBool("at", false);
+                        cb.WriteInt32("integrity_bp", 8500);
+                        cb.WriteInt32("towers", 2);
+                        cb.WriteInt32("walls", 3);
+                        cb.WriteInt32("bunkers", 4);
+                        cb.WriteInt32("dragons", 5);
+                        cb.WriteInt64("toll_total", 12345L);
+                        cb.WriteInt64("passed", 678L);
+                        cb.WriteInt64("blocked", 9L);
+                    });
+                });
+                header.FlushTo(stream);
+                KeyedSerializer.WriteWorld(ctrl.World, stream);
+                CivisMetropolisSaveEnvelope legacy = CivisMetropolisSaveCodec.Deserialize(stream.ToArray(), CivisSaveLoadOptions.Production());
+                Assert(legacy.UrbanState.Plans.Count == 1 && legacy.UrbanState.Plans[0].AnchorXMm == 42,
+                    "Legacy plan deserialization failed.");
+                Assert(legacy.UrbanState.PolityDamageBp.Count == 1 && legacy.UrbanState.PolityDamageBp[321u] == 777,
+                    "Legacy damage deserialization failed.");
+                Assert(legacy.UrbanState.DamagedLots.Count == 1 && legacy.UrbanState.DamagedLots[0].StructuralHpBp == 9876,
+                    "Legacy lot damage deserialization failed.");
+                Assert(legacy.UrbanState.Checkpoints.Count == 1 && legacy.UrbanState.Checkpoints[0].CheckpointId == "legacy_cp"
+                    && legacy.UrbanState.Checkpoints[0].CumulativeTollRevenueMinor == 12345L,
+                    "Legacy checkpoint deserialization failed.");
+            }
         }
 
         private static string QuantizeKey(float x, float z)

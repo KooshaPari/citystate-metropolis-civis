@@ -51,6 +51,84 @@ namespace Civis.Metropolis.Mod
         }
 
         /// <summary>
+        /// Clamps an asphalt/sidewalk palette slot pair against the live ColorManager colorSet
+        /// lengths. ColorManager.GetAsphaltColors replaces byte.MaxValue in colors[3] and
+        /// colors[4] with (7|8, EstateUtils.GetBaseEstateWealth(lu.estate)); wealth can exceed
+        /// sidewalk.colorSet.Length or asphalt.colorSet.Length, causing
+        /// GetSidewalkColor / GetAsphaltColor to throw IndexOutOfRangeException during
+        /// VPIGGroundManager.RegisterLot. A bounded fallback makes registration deterministic.
+        /// </summary>
+        private static (byte, byte) ClampGroundPaletteSlot(byte tag, byte slot, byte fallbackSlot)
+        {
+            int length = 0;
+            try
+            {
+                ColorManager cm = ColorManager._;
+                if (cm != null)
+                {
+                    ColorSet set = tag == 7 ? cm.sidewalk : cm.asphalt;
+                    if (set != null && set.colorSet != null)
+                    {
+                        length = set.colorSet.Length;
+                    }
+                }
+            }
+            catch
+            {
+                length = 0;
+            }
+
+            if (length <= 0)
+            {
+                return (tag, fallbackSlot);
+            }
+
+            return (tag, (byte)(slot % (uint)length));
+        }
+
+        /// <summary>
+        /// LotTile.shape and LotTile.rotation are fixed 3-element section arrays, so
+        /// tile.level is a section index in [0, 2], NOT a floor count. Native
+        /// LotBuilding.UpdateAllTileShapes and SetBuildingEntrance index
+        /// tile.shape[tile.level] and tile.rotation[tile.level] directly; writing floorsReal
+        /// (up to 18) there throws IndexOutOfRangeException on the first building cell.
+        /// Map the building's section count (EstateUtils.SectionsForThisBuilding returns 0..2)
+        /// into that 3-slot grid, keeping the podium step on section 0 when available.
+        /// </summary>
+        public static byte SectionLevelForFloors(LotUnit lu, byte floorsReal, bool isPodium)
+        {
+            int sections = 0;
+            try
+            {
+                if (lu != null)
+                {
+                    sections = EstateUtils.SectionsForThisBuilding(lu);
+                }
+            }
+            catch
+            {
+                sections = 0;
+            }
+
+            if (sections < 0) sections = 0;
+            if (sections > 2) sections = 2;
+            if (sections == 0)
+            {
+                return 0;
+            }
+
+            // For 2-section buildings, keep a podium step on section 0 and put the
+            // tower on section 1; the top (setback) section stays empty so the native
+            // shape/rotation arrays remain in bounds.
+            if (sections == 1)
+            {
+                return (byte)(isPodium && floorsReal > 1 ? 1 : 0);
+            }
+
+            return (byte)(isPodium ? 0 : 1);
+        }
+
+        /// <summary>
         /// True when TerrainMaskMap water data is not ready yet. Building placement must
         /// defer until the water mask is loaded, otherwise underwater HQ and facility
         /// spawns are committed before the mask can reject them.
@@ -444,10 +522,15 @@ namespace Civis.Metropolis.Mod
                         (ClampWallPaletteIndex(wallPaletteIndex), byte.MaxValue),
                         (ClampWallPaletteIndex(byte.MaxValue), byte.MaxValue),
                         (ClampWallPaletteIndex(wallPaletteIndex), byte.MaxValue),
-                        (ClampWallPaletteIndex(byte.MaxValue), byte.MaxValue),
-                        (ClampWallPaletteIndex(byte.MaxValue), byte.MaxValue)
+                        (7, 0),
+                        (8, 0)
                     }
                 };
+
+                // Clamp ground color slots to the live palette sizes before native
+                // GetAsphaltColors / GetWallColors can index into them.
+                ld.colors[3] = ClampGroundPaletteSlot(7, (byte)EstateUtils.GetBaseEstateWealth(estate), (byte)0);
+                ld.colors[4] = ClampGroundPaletteSlot(8, (byte)EstateUtils.GetBaseEstateWealth(estate), (byte)0);
 
                 for (int x = 0; x < cols; x++)
                 {
@@ -458,11 +541,9 @@ namespace Civis.Metropolis.Mod
                         var tile = new LotTile((sbyte)x, (sbyte)z, cellPos);
                         bool isBldg = buildMask[x, z];
                         tile.type = isBldg ? (byte)TileType.Building : (byte)TileType.Free;
-                        // Seeded podium/tower step: a subset of cells is one floor lower
-                        // than the rest, giving each lot a legible massing profile.
-                        tile.level = (byte)(isBldg && IsPodiumCell(x, z, cols, rows, floorsReal, groundedOrigin)
-                            ? Mathf.Max(1, floorsReal - 1)
-                            : floorsReal);
+                        // Seeded podium/tower step in the native 0..2 section grid.
+                        bool isPodium = isBldg && IsPodiumCell(x, z, cols, rows, floorsReal, groundedOrigin);
+                        tile.level = isBldg ? SectionLevelForFloors(lu, floorsReal, isPodium) : (byte)0;
                         ld.grid[x, z] = tile;
                     }
                 }

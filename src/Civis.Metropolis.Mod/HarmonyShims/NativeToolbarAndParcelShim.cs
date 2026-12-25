@@ -315,14 +315,14 @@ namespace Civis.Metropolis.Mod.HarmonyShims
 
             if (targetType == typeof(Raycaster) && string.Equals(candidate.Name, "HoverLot", StringComparison.Ordinal))
             {
-                // Vanilla observed: void HoverLot(LotUnit). Prefix consumes the argument.
-                return candidate.ReturnType == typeof(void) && ps.Length == 1 && ps[0].ParameterType == typeof(LotUnit);
+                // Vanilla observed: void HoverLot(LotUnit, Parks.Park = null). Prefix consumes lot.
+                return candidate.ReturnType == typeof(void) && ps.Length >= 1 && ps.Length <= 2 && ps[0].ParameterType == typeof(LotUnit);
             }
 
             return false;
         }
 
-        private static bool HoverLot_Prefix(Raycaster __instance, LotUnit lot)
+        private static bool HoverLot_Prefix(Raycaster __instance, LotUnit lot, Parks.Park park = null)
         {
             // Detached lots are not in LotManager.lots and never received CreateOutline.
             // Installing an inert renderer here keeps the vanilla hover toggle safe without

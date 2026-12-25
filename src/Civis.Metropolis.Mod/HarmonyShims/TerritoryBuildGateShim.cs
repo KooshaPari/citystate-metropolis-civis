@@ -127,15 +127,16 @@ namespace Civis.Metropolis.Mod.HarmonyShims
                     mod,
                     failures,
                     "FenceTool.Blocked",
-                    AccessTools.Method(typeof(FenceTool), "Blocked", new[] { typeof(Vector3) }),
+                    AccessTools.Method(typeof(FenceTool), "Blocked", new[] { typeof(Vector3), typeof(float) }),
                     postfix: new HarmonyMethod(typeof(TerritoryBuildGateShim), nameof(FenceTool_Blocked_Postfix)));
 
-                // 8. FenceTool.BuildSegment (Prefix)
+                // 8. FenceTool.BuildPiece (Prefix) - BuildSegment does not exist in this game
+                // build; BuildPiece(int, List<Vector3>, int, float) is the segment commit.
                 TryPatch(
                     mod,
                     failures,
                     "FenceTool.BuildSegment",
-                    AccessTools.Method(typeof(FenceTool), "BuildSegment", new[] { typeof(List<Vector3>) }),
+                    AccessTools.Method(typeof(FenceTool), "BuildPiece", new[] { typeof(int), typeof(List<Vector3>), typeof(int), typeof(float) }),
                     prefix: new HarmonyMethod(typeof(TerritoryBuildGateShim), nameof(FenceTool_BuildSegment_Prefix)));
 
                 IsInstalled = true;
@@ -642,21 +643,20 @@ namespace Civis.Metropolis.Mod.HarmonyShims
             }
         }
 
-        private static bool FenceTool_BuildSegment_Prefix(List<Vector3> segment, ref bool __result)
+        private static bool FenceTool_BuildSegment_Prefix(int fenceIndex, List<Vector3> points, int paving, float width)
         {
             try
             {
-                if (!ShouldGate() || segment == null || segment.Count == 0)
+                if (!ShouldGate() || points == null || points.Count == 0)
                 {
                     return true;
                 }
 
-                for (int i = 0; i < segment.Count; i++)
+                for (int i = 0; i < points.Count; i++)
                 {
-                    if (!IsPointAllowed(segment[i], onCommit: true, out BuildPermissionResult res))
+                    if (!IsPointAllowed(points[i], onCommit: true, out BuildPermissionResult res))
                     {
                         NotifyBlocked(res);
-                        __result = false;
                         return false;
                     }
                 }
