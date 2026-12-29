@@ -5,7 +5,7 @@ Unified Local/CI Quality & Eval Gate for Civis Metropolis.
 Runs:
   1. Static invariant checks across src/ (fail-closed, comment-aware)
   2. Built-in defect-injection self-tests for static checks & test output parser
-  3. All 8 .NET test suites with -p:WsiiCoreProject=... (or -p:WsiiCoreDll=...)
+  3. All 10 .NET test suites with -p:WsiiCoreProject=... (or -p:WsiiCoreDll=...)
   4. scripts/verify-modcheck-log.py --self-test (6 fixtures: 5 fail + 1 pass)
 
 Outputs a clean Markdown scorecard + machine-readable JSON scorecard.
@@ -34,6 +34,7 @@ TEST_SUITES: List[Tuple[str, str]] = [
     ("ArsenalTests", "tests/Civis.Metropolis.ArsenalTests/Civis.Metropolis.ArsenalTests.csproj"),
     ("SoakHarness", "tests/Civis.Metropolis.SoakHarness/Civis.Metropolis.SoakHarness.csproj"),
     ("ThemePackTests", "tests/Civis.Metropolis.ThemePackTests/Civis.Metropolis.ThemePackTests.csproj"),
+    ("ControlAndStrainTests", "tests/Civis.Metropolis.ControlAndStrainTests/Civis.Metropolis.ControlAndStrainTests.csproj"),
 ]
 
 REQUIRED_BRIDGE_FILES = (

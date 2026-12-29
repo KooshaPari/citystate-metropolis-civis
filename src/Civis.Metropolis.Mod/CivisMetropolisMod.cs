@@ -1,9 +1,10 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
 using Civis.Metropolis.CoreAdapter;
+using Civis.Metropolis.CoreAdapter.ControlAndStrain;
 using Civis.Metropolis.CoreAdapter.Economy;
 using Civis.Metropolis.CoreAdapter.Warfare;
 using Civis.Metropolis.Mod.HarmonyShims;
@@ -26,7 +27,8 @@ namespace Civis.Metropolis.Mod
     /// </summary>
     public sealed class CivisMetropolisMod : SGCodeMod
     {
-        public const string ModVersion = "0.7.4";
+        public const string ModVersion = "0.8.0";
+        private const string TraitsSidecarFileName = "civis-traits.dat";
         private const string LogPrefix = "[CivisMetropolis] ";
 
         public static CivisMetropolisMod Instance { get; private set; }
@@ -63,6 +65,7 @@ namespace Civis.Metropolis.Mod
         private List<PolitySettlementState> _loadedSettlements;
         private TandemPersistenceState _loadedTandemState;
         private CivisUrbanPersistenceState _loadedUrbanState;
+        private WorldBoxTraitsOverlay _loadedTraitsOverlay;
         private string _loadedSaveFolder;
         private bool _loadedFromSaveFile;
         private CivisSmokeProbe _smokeProbe;
@@ -225,6 +228,7 @@ namespace Civis.Metropolis.Mod
                     _loadedSettlements = envelope.SettlementStates ?? new List<PolitySettlementState>();
                     _loadedTandemState = envelope.TandemState ?? new TandemPersistenceState();
                     _loadedUrbanState = envelope.UrbanState ?? new CivisUrbanPersistenceState();
+                    _loadedTraitsOverlay = LoadTraitsSidecar(folder);
                     _loadedSaveFolder = folder;
                     _loadedFromSaveFile = true;
                     Log(LogPrefix + "Loaded civis-state.dat from save (v" + envelope.FormatVersion
@@ -246,6 +250,7 @@ namespace Civis.Metropolis.Mod
                 _loadedSettlements = null;
                 _loadedTandemState = null;
                 _loadedUrbanState = null;
+                _loadedTraitsOverlay = null;
                 _loadedFromSaveFile = false;
                 LogError(LogPrefix + "Failed to load civis-state.dat from '" + folder + "': " + ex.Message);
             }
@@ -321,6 +326,10 @@ namespace Civis.Metropolis.Mod
                 WarfareBridge.InitializeForCity(Controller, EconomyBridge, FacilityBridge, _loadedTandemState);
                 if (FullWarfareBridge == null) FullWarfareBridge = new TandemFullWarfareBridge(this);
                 FullWarfareBridge.InitializeForCity(Controller, EconomyBridge, FacilityBridge, _loadedTandemState);
+                if (_loadedFromSaveFile && _loadedTraitsOverlay != null)
+                {
+                    FullWarfareBridge.RestoreTraitsOverlay(_loadedTraitsOverlay);
+                }
 
                 if (_loadedFromSaveFile && _loadedUrbanState != null)
                 {
@@ -397,6 +406,7 @@ namespace Civis.Metropolis.Mod
 
                 string writtenPath = CivisMetropolisSaveCodec.SaveToFolder(folder, envelope);
                 NativeBottomToolbar?.SaveSidecar(folder);
+                SaveTraitsSidecar(folder);
                 if (_settings != null && _settings.diagnosticLogging)
                 {
                     Log(LogPrefix + "Saved civis-state.dat atomically to " + writtenPath
@@ -408,6 +418,49 @@ namespace Civis.Metropolis.Mod
             catch (Exception ex)
             {
                 LogError(LogPrefix + "Failed to save civis-state.dat: " + ex.Message);
+            }
+        }
+
+        private WorldBoxTraitsOverlay LoadTraitsSidecar(string folder)
+        {
+            string path = Path.Combine(folder, TraitsSidecarFileName);
+            if (!File.Exists(path))
+            {
+                return null;
+            }
+
+            try
+            {
+                WorldBoxTraitsOverlay overlay = WorldBoxTraitsOverlay.Deserialize(File.ReadAllBytes(path));
+                Log(LogPrefix + "Loaded civis-traits.dat (traits.v1 records=" + overlay.RecordCount + ").");
+                return overlay;
+            }
+            catch (Exception ex)
+            {
+                LogWarning(LogPrefix + "Ignored unreadable civis-traits.dat: " + ex.Message);
+                return null;
+            }
+        }
+
+        private void SaveTraitsSidecar(string folder)
+        {
+            if (FullWarfareBridge == null || string.IsNullOrWhiteSpace(folder))
+            {
+                return;
+            }
+
+            try
+            {
+                byte[] payload = FullWarfareBridge.SerializeTraitsOverlay();
+                string path = Path.Combine(folder, TraitsSidecarFileName);
+                string tempPath = path + ".tmp";
+                File.WriteAllBytes(tempPath, payload);
+                File.Copy(tempPath, path, true);
+                File.Delete(tempPath);
+            }
+            catch (Exception ex)
+            {
+                LogWarning(LogPrefix + "Failed to save civis-traits.dat: " + ex.Message);
             }
         }
 
@@ -979,6 +1032,7 @@ namespace Civis.Metropolis.Mod
             _loadedSettlements = null;
             _loadedTandemState = null;
             _loadedUrbanState = null;
+            _loadedTraitsOverlay = null;
             _loadedSaveFolder = null;
             _loadedFromSaveFile = false;
         }

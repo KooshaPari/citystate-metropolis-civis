@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -810,6 +810,7 @@ namespace Civis.Metropolis.Mod
             chipImg.color = new Color(0.05f, 0.08f, 0.12f, 0.72f);
 
             ApplyButtonLabel(_hudChipGo, "[F10] Civis | [F9] Overlay");
+            UpdateCivisStrainChip();
             Button chipBtn = _hudChipGo.AddComponent<Button>();
             chipBtn.onClick.AddListener(OpenCivisSubBar);
             _hudChipGo.SetActive(false);
@@ -1603,10 +1604,32 @@ namespace Civis.Metropolis.Mod
             }
 
             _censusCardTitle.text = "CIVIS FACILITY: " + (meta.DisplayName ?? meta.StructureId);
+            string strainLine = _mod.FullWarfareBridge == null
+                ? string.Empty
+                : "\n" + _mod.FullWarfareBridge.StrainSummary;
             _censusCardBody.text = "Role: " + meta.StructureId
                 + "  |  Slot: " + meta.ServiceSlot
-                + "\nPolity #" + meta.PolityId + "  |  Status: OPERATIONAL";
+                + "\nPolity #" + meta.PolityId + "  |  Status: OPERATIONAL"
+                + strainLine;
             _censusCardGo.SetActive(true);
+        }
+
+        /// <summary>Refreshes the compact F10 HUD chip with the live M6 civic strain summary.</summary>
+        public void UpdateCivisStrainChip()
+        {
+            if (_disposed || _hudChipGo == null || _mod == null || _mod.FullWarfareBridge == null)
+            {
+                return;
+            }
+
+            try
+            {
+                ApplyButtonLabel(_hudChipGo, "[F10] Civis | " + _mod.FullWarfareBridge.StrainSummary);
+            }
+            catch (Exception ex)
+            {
+                _mod.LogWarning("[CivisMetropolis] UpdateCivisStrainChip warning: " + ex.Message);
+            }
         }
 
         private uint AllocateSiteId(int lotIndex)
