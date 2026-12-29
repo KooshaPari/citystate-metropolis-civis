@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -6,7 +6,9 @@ using Civis.Metropolis.CoreAdapter;
 using Civis.Metropolis.CoreAdapter.Arsenal;
 using Civis.Metropolis.CoreAdapter.BorderAndIads;
 using Civis.Metropolis.CoreAdapter.Economy;
+using Civis.Metropolis.CoreAdapter.ControlAndStrain;
 using Civis.Metropolis.CoreAdapter.Patrols;
+using Civis.Metropolis.CoreAdapter.Warfare;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Wsii.Civis.Core;
@@ -31,6 +33,9 @@ namespace Civis.Metropolis.Mod
         private readonly LayeredIadsEngine _iads = new LayeredIadsEngine();
         private readonly FireSupportEngine _fireSupport = new FireSupportEngine();
         private readonly DelegatoryBotCoordinator _bots;
+        private readonly DirectControlAuthority _controlAuthority = new DirectControlAuthority();
+        private readonly WorldBoxTraitsOverlay _traitsOverlay = new WorldBoxTraitsOverlay();
+        private readonly CivicStrainEngine _strainEngine = new CivicStrainEngine();
         private UnitSpamProductionEngine _production;
         private ArsenalCatalog _arsenal;
 
@@ -42,6 +47,8 @@ namespace Civis.Metropolis.Mod
         private readonly Dictionary<string, int> _productionRoutes = new Dictionary<string, int>(StringComparer.Ordinal);
         // [0]=moneyMinor, [1]=steelParts, [2]=fuel, [3]=munitions last credited from the economy.
         private readonly Dictionary<string, long[]> _stockCreditBaseline = new Dictionary<string, long[]>(StringComparer.Ordinal);
+        // [ownerKey|resourceId] -> cumulative units credited into world.Inventory by production replenishment.
+        private readonly Dictionary<string, long> _inventoryReplenishWatermark = new Dictionary<string, long>(StringComparer.Ordinal);
 
         private readonly string _playerPolityKey;
 
@@ -58,6 +65,10 @@ namespace Civis.Metropolis.Mod
         public int ArsenalUnitCount { get; private set; }
         public int ActivePatrolCount => _patrols.ActiveCount;
         public int CheckpointCount => _tolls?.Checkpoints?.Count ?? 0;
+        public DirectControlAuthority ControlAuthority => _controlAuthority;
+        public WorldBoxTraitsOverlay TraitsOverlay => _traitsOverlay;
+        public CivicStrainEngine StrainEngine => _strainEngine;
+        public string StrainSummary => BuildStrainSummary();
         public bool DelegationHatEnabled => _controller != null && _controller.SandboxSettings != null
             && _controller.SandboxSettings.Delegation != DelegationMask.Manual;
         public long TotalTollRevenueMinor { get; private set; }
@@ -137,6 +148,8 @@ namespace Civis.Metropolis.Mod
             _tollBaseline.Clear();
             _productionRoutes.Clear();
             _stockCreditBaseline.Clear();
+            _inventoryReplenishWatermark.Clear();
+            _controlAuthority.ExpireLeases(controller.World.CurrentTick);
             TotalProducedBatches = 0;
             TotalProducedUnitsSpawned = 0;
             TotalTollRevenueMinor = 0L;
@@ -144,6 +157,7 @@ namespace Civis.Metropolis.Mod
             RegisterPolities(controller);
             SeedAmbientPatrols(controller);
             SeedDefensiveSites(controller);
+            InitializeControlAndStrain(controller);
             PrepareRenderResources();
             _assetRegistry = CivisAssetMeshRegistry.AcquireShared(_mod);
             _renderBuckets = new PatrolRenderBuckets(_assetRegistry);
@@ -183,6 +197,228 @@ namespace Civis.Metropolis.Mod
             EvaluateDelegation();
             _iads.StepTick();
             _fireSupport.StepTick(_controller.DayCount);
+            StepControlAndStrain();
+        }
+
+        /// <summary>
+        /// M6 runtime wiring: register live patrol/target identities with per-target direct-control
+        /// authority, assign deterministic polity/commander lineage traits, and feed live grid,
+        /// housing, displacement and war-exhaustion signals into the civic strain engine.
+        /// </summary>
+        private void InitializeControlAndStrain(LivingWorldController controller)
+        {
+            if (controller == null || controller.World == null)
+            {
+                return;
+            }
+
+            uint playerId = LivingWorldController.PlayerPolityId;
+            ulong formationCounter = 0UL;
+            foreach (uint polityId in controller.World.Polities.Keys)
+            {
+                formationCounter++;
+                ulong seed = SplitMix64.Next(ref formationCounter) ^ ((ulong)polityId * 0x9E3779B97F4A7C15UL);
+                seed ^= (ulong)(uint)controller.DayCount * 0xD1B54A32D192ED03UL;
+                var lineage = new LineageDna(seed == 0UL ? 1UL : seed, 0, (int)(seed % 10001UL));
+
+                int logisticsBp = lineage.MutateBasisPoints(5000, 1200);
+                int buildDiscountBp = lineage.MutateBasisPoints(2500, 900);
+                int ballisticBp = lineage.MutateBasisPoints(5000, 1500);
+                int reloadBp = lineage.MutateBasisPoints(5000, 1500);
+                int armorBp = lineage.MutateBasisPoints(5000, 1500);
+                int doctrineBp = lineage.MutateBasisPoints(5000, 1800);
+                int aggressionBp = lineage.MutateBasisPoints(polityId == playerId ? 3500 : 6200, 1600);
+                int diplomacyBp = lineage.MutateBasisPoints(5000, 1400);
+
+                // Polity/site/commander lineage traits in traits.v1 keyed by (polity, site, version).
+                _traitsOverlay.Set(new UnitTraitRecord
+                {
+                    Key = new TraitKey(polityId, polityId, 1),
+                    Skills = new SkillTraits(logisticsBp, buildDiscountBp),
+                    Weaponry = new WeaponryTraits(ballisticBp, reloadBp, armorBp),
+                    Mind = new MindTraits(doctrineBp, aggressionBp, diplomacyBp),
+                    Lineage = lineage
+                });
+
+                uint hqSiteId = 0u;
+                if (controller.World.Polities.TryGetValue(polityId, out PolityState polity))
+                {
+                    hqSiteId = polity.HqSiteId;
+                }
+
+                if (hqSiteId != 0u)
+                {
+                    LineageDna siteLineage = lineage.DeriveMutation();
+                    _traitsOverlay.Set(new UnitTraitRecord
+                    {
+                        Key = new TraitKey(polityId, hqSiteId, 1),
+                        Skills = new SkillTraits(siteLineage.MutateBasisPoints(logisticsBp, 800), buildDiscountBp),
+                        Weaponry = new WeaponryTraits(ballisticBp, siteLineage.MutateBasisPoints(reloadBp, 800), armorBp),
+                        Mind = new MindTraits(doctrineBp, aggressionBp, diplomacyBp),
+                        Lineage = siteLineage
+                    });
+
+                    _strainEngine.Refugees.RegisterOrUpdateHousing(hqSiteId, 200);
+                    _strainEngine.PowerGrid.RegisterOrUpdateDistrict(hqSiteId, 40);
+                }
+            }
+
+            RegisterControlTargets();
+            StepControlAndStrain();
+        }
+
+        /// <summary>
+        /// Registers (or re-registers) active patrols as direct-control targets. Calling
+        /// ExpireLeases first ensures an expired lease never survives re-registration.
+        /// </summary>
+        private void RegisterControlTargets()
+        {
+            _controlAuthority.ExpireLeases(_controller.World.CurrentTick);
+            if (_patrols == null)
+            {
+                return;
+            }
+
+            for (uint patrolId = 1u; patrolId <= 8192u; patrolId++)
+            {
+                if (!_patrols.TryGetPatrolSnapshot(patrolId, out PatrolSnapshot patrol)
+                    || patrol.PatrolId == 0u)
+                {
+                    continue;
+                }
+
+                uint ownerId = patrol.PolityId == 0u ? 1u : patrol.PolityId;
+                _controlAuthority.RegisterTarget(
+                    patrol.PatrolId, ControlTargetKind.Unit, ownerId, ControlTier.AiDoctrine);
+
+                if (!_traitsOverlay.TryGet(ownerId, patrol.PatrolId, 1, out UnitTraitRecord existing))
+                {
+                    if (_traitsOverlay.TryGet(ownerId, ownerId, 1, out UnitTraitRecord polityTrait))
+                    {
+                        LineageDna child = polityTrait.Lineage.DeriveMutation();
+                        _traitsOverlay.Set(new UnitTraitRecord
+                        {
+                            Key = new TraitKey(ownerId, patrol.PatrolId, 1),
+                            Skills = polityTrait.Skills.Clone(),
+                            Weaponry = new WeaponryTraits(
+                                child.MutateBasisPoints(polityTrait.Weaponry.BallisticBp, 600),
+                                polityTrait.Weaponry.ReloadBp,
+                                polityTrait.Weaponry.ArmorBp),
+                            Mind = new MindTraits(
+                                polityTrait.Mind.DoctrineBp,
+                                child.MutateBasisPoints(polityTrait.Mind.AggressionBp, 600),
+                                polityTrait.Mind.DiplomaticBiasBp),
+                            Lineage = child
+                        });
+                    }
+                }
+            }
+        }
+
+        private void StepControlAndStrain()
+        {
+            if (_controller == null || _controller.World == null)
+            {
+                return;
+            }
+
+            long tick = _controller.World.CurrentTick;
+            _controlAuthority.ExpireLeases(tick);
+            foreach (UnitTraitRecord rec in _traitsOverlay.SnapshotOrdered())
+            {
+                ControlTargetKind kind = rec.Key.UnitId == rec.Key.PolityId
+                    ? ControlTargetKind.Turret : ControlTargetKind.Unit;
+                _controlAuthority.RegisterTarget(rec.Key.UnitId, kind, rec.Key.PolityId, ControlTier.AiDoctrine);
+            }
+
+            uint playerId = LivingWorldController.PlayerPolityId;
+            long cash = _controller.World.Ledger != null
+                ? _controller.World.Ledger.Balance("polity:" + playerId.ToString(CultureInfo.InvariantCulture), "cash")
+                : 0L;
+            int capacityMw = (int)Math.Min(int.MaxValue, Math.Max(0L, cash / 100L));
+            if (capacityMw == 0)
+            {
+                capacityMw = 60;
+            }
+
+            _strainEngine.PowerGrid.SetCapacityMw(capacityMw);
+            foreach (KeyValuePair<uint, PowerDistrictState> district in _strainEngine.PowerGrid.Districts)
+            {
+                int demand = 40 + (int)(district.Key % 17u);
+                _strainEngine.PowerGrid.RegisterOrUpdateDistrict(district.Key, demand);
+            }
+            _strainEngine.PowerGrid.Rebalance();
+
+            var displaced = _strainEngine.Refugees.DistributePending();
+            int blackoutBp = _strainEngine.ComputeBlackoutStrainBp();
+            int casualtyBp = Math.Min(10000, (_patrols.ActiveCount * 40) + displaced.StrandedThisTick * 20);
+            int taxBp = Math.Min(10000, (int)(_tolls.Checkpoints.Count * 15));
+            _strainEngine.WarExhaustion.ApplyStrain(casualtyBp, blackoutBp, taxBp);
+            _strainEngine.AssertConservation();
+        }
+
+        public ControlTier GetEffectiveControlTier(uint targetId)
+        {
+            return _controlAuthority.GetEffectiveTier(targetId, CurrentSimTick);
+        }
+
+        public DirectControlLease AssumeDirectControl(uint targetId, int timeoutTicks = 120,
+            WeaponsControlOrder? wconOverride = null)
+        {
+            return _controlAuthority.AcquireLease(targetId, ControlTier.PlayerDirect, CurrentSimTick, timeoutTicks, wconOverride);
+        }
+
+        public DirectControlLease AssumeTurretOverride(uint targetId, int timeoutTicks = 120,
+            WeaponsControlOrder? wconOverride = null)
+        {
+            return _controlAuthority.AcquireLease(targetId, ControlTier.TurretOverride, CurrentSimTick, timeoutTicks, wconOverride);
+        }
+
+        public bool ReleaseDirectControl(uint targetId)
+        {
+            return _controlAuthority.ReleaseLease(targetId);
+        }
+
+        public WeaponsControlOrder ResolveTargetWcon(uint targetId, WeaponsControlOrder doctrineWcon)
+        {
+            return _controlAuthority.ResolveWcon(targetId, CurrentSimTick, doctrineWcon);
+        }
+
+        private long CurrentSimTick
+        {
+            get { return _controller != null && _controller.World != null ? _controller.World.CurrentTick : 0L; }
+        }
+
+        public void RestoreTraitsOverlay(WorldBoxTraitsOverlay overlay)
+        {
+            if (overlay == null)
+            {
+                return;
+            }
+
+            foreach (UnitTraitRecord record in overlay.SnapshotOrdered())
+            {
+                _traitsOverlay.Set(record.Clone());
+            }
+
+            StepControlAndStrain();
+        }
+
+        public byte[] SerializeTraitsOverlay()
+        {
+            return _traitsOverlay.Serialize();
+        }
+
+        public string BuildStrainSummary()
+        {
+            int blackoutBp = _strainEngine.ComputeBlackoutStrainBp();
+            int blackoutPct = blackoutBp / 100;
+            int exhaustedPct = _strainEngine.WarExhaustion.ExhaustionBp / 100;
+            int displaced = _strainEngine.Refugees.TotalDisplaced - _strainEngine.Refugees.TotalHoused;
+            return string.Format(CultureInfo.InvariantCulture,
+                "Civis M6 | blackout={0}% displaced={1} exhausted={2}% | leases={3} traits={4}",
+                blackoutPct, displaced, exhaustedPct,
+                _controlAuthority.ActiveLeaseCount, _traitsOverlay.RecordCount);
         }
 
         /// <summary>
@@ -598,6 +834,16 @@ namespace Civis.Metropolis.Mod
             int fundedMunitions = Math.Min(munitions, Math.Max(0, industrialSites * UnitSpamProductionEngine.DailyMunitionsPerIndustrialSite
                 + supplySites * UnitSpamProductionEngine.DailyMunitionsPerSupplySite));
 
+            // M6 fix: ReconcileProductionCosts debits "construction_materials", "fuel" and
+            // "munitions" from world.Inventory, whereas SeedInitialStock credits the core IDs
+            // ("construction_materials" for SteelParts, "fuel" for Fuel, "small_arms_ammo"
+            // for Munitions). Mirror the funded production increase into those exact inventory
+            // resource IDs once per credit delta so multirole_strike_jet and all 34 arsenal
+            // units reconcile with 0 short-stock skips.
+            CreditProductionInventory(polityId, "construction_materials", fundedSteel, steel);
+            CreditProductionInventory(polityId, "fuel", fundedFuel, fuelValue);
+            CreditProductionInventory(polityId, "munitions", fundedMunitions, munitions);
+
             if (fundedSteel <= 0 && fundedFuel <= 0 && fundedMunitions <= 0)
             {
                 // No available inventory: do not create unbacked production stock.
@@ -628,6 +874,68 @@ namespace Civis.Metropolis.Mod
                 baseline[2] += stock.Fuel - beforeFuel;
                 baseline[3] += stock.Munitions - beforeMunitions;
             }
+        }
+
+        /// <summary>
+        /// Credits ledger-backed starter/production replenishment into the exact core inventory
+        /// resource ID consumed by the production cost reconciler. Each increment is tracked by
+        /// a monotonic per-(polity,resource) watermark so repeated ticks never double-credit.
+        /// </summary>
+        private void CreditProductionInventory(uint polityId, string resourceId, int requested, int availableInEconomy)
+        {
+            if (requested <= 0 || availableInEconomy <= 0
+                || _controller == null || _controller.World == null || _controller.World.Inventory == null
+                || _controller.World.Ledger == null)
+            {
+                return;
+            }
+
+            string ownerKey = "polity:" + polityId.ToString(CultureInfo.InvariantCulture);
+            uint hqSiteId = 0u;
+            if (_controller.World.Polities.TryGetValue(polityId, out PolityState polity))
+            {
+                hqSiteId = polity.HqSiteId;
+            }
+            if (hqSiteId == 0u || !_controller.World.Sites.ContainsKey(hqSiteId))
+            {
+                return;
+            }
+
+            string watermarkKey = ownerKey + "|" + resourceId;
+            long creditedSoFar;
+            if (!_inventoryReplenishWatermark.TryGetValue(watermarkKey, out creditedSoFar))
+            {
+                creditedSoFar = 0L;
+            }
+
+            long maxCredit = Math.Max(0L, (long)availableInEconomy - creditedSoFar);
+            int credit = (int)Math.Min((long)requested, maxCredit);
+            if (credit <= 0)
+            {
+                return;
+            }
+
+            string siteKey = "site:" + hqSiteId.ToString(CultureInfo.InvariantCulture);
+            long unitCost = 0L;
+            if (_econBridge != null && _econBridge.Engine != null)
+            {
+                MaterialGood good;
+                if (MaterialGoodRegistry.TryFromCoreResourceId(resourceId, out good))
+                {
+                    unitCost = MaterialGoodRegistry.GetSpec(good).BasePriceMinor;
+                }
+            }
+
+            long totalBookValue = checked((long)credit * unitCost);
+            _controller.World.Inventory.AddLot(ownerKey, siteKey, hqSiteId, resourceId,
+                credit, unitCost, _controller.World.CurrentTick);
+            if (totalBookValue > 0L)
+            {
+                _controller.World.Ledger.Post(ownerKey, "inventory", "opening_equity",
+                    totalBookValue, "m6_production_replenish:" + resourceId, _controller.World.CurrentTick);
+            }
+
+            _inventoryReplenishWatermark[watermarkKey] = creditedSoFar + credit;
         }
 
         /// <summary>
