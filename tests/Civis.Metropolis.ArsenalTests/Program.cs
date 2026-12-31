@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
+using Civis.Metropolis.CoreAdapter;
 using Civis.Metropolis.CoreAdapter.Arsenal;
+using Civis.Metropolis.CoreAdapter.Economy;
 
 namespace Civis.Metropolis.ArsenalTests
 {
@@ -20,6 +23,8 @@ namespace Civis.Metropolis.ArsenalTests
             RunTest("BatchSpamProductionQueueFpvDronesAndAutoPause", TestBatchSpamProductionQueue);
             RunTest("PassiveReplenishmentResumesStalledMunitionsBudget", TestPassiveReplenishmentResumesStalledBudget);
             RunTest("PR15_QuickSpamAliasesResolveToCatalogUnits", TestQuickSpamAliasesResolve);
+            RunTest("V081_ArsenalIdAndAliasParityAcrossAllCatalogs", TestArsenalIdAndAliasParityAcrossAllCatalogs);
+            RunTest("V081_GameCapabilityCatalogAndArsenalFacilityRoleParity", TestGameCapabilityAndArsenalFacilityRoleParity);
             RunTest("PR15_ExactReplenishmentCreditedOnlyWhatWasRequested", TestExactReplenishment);
             RunTest("HardUnitCapEnforcementPerDomain", TestHardUnitCapEnforcement);
             RunTest("RangedSalvoProfilesAndEngagementValidation", TestRangedSalvoProfilesAndEngagement);
@@ -320,6 +325,170 @@ namespace Civis.Metropolis.ArsenalTests
                 "jet alias must resolve to the real multirole strike jet id.");
             Assert(catalog.GetById(ArsenalCatalog.QuickSpamAliases["sam_site"]).Id == "mobile_medium_sam_tel",
                 "sam_site alias must resolve to the real mobile SAM id.");
+        }
+
+        private static string FindRepoRoot()
+        {
+            string dir = AppContext.BaseDirectory;
+            for (int i = 0; i < 8; i++)
+            {
+                if (File.Exists(Path.Combine(dir, "data", "packs", "modern-default", "pack.json")))
+                {
+                    return dir;
+                }
+
+                DirectoryInfo parent = Directory.GetParent(dir);
+                if (parent == null)
+                {
+                    break;
+                }
+
+                dir = parent.FullName;
+            }
+
+            throw new FileNotFoundException("Could not locate repo root containing data/packs/modern-default/pack.json from " + AppContext.BaseDirectory);
+        }
+
+        private static void TestArsenalIdAndAliasParityAcrossAllCatalogs()
+        {
+            string repoRoot = FindRepoRoot();
+            ArsenalCatalog arsenal = ArsenalCatalogLoader.LoadFromFile(ResolveCatalogPath());
+            ModernDataPack modern = ModernPackLoader.LoadFromFile(
+                Path.Combine(repoRoot, "data", "packs", "modern-default", "pack.json"));
+            ModernDataPack coldWar = ModernPackLoader.LoadFromFile(
+                Path.Combine(repoRoot, "data", "packs", "modern-default", "pack.json"),
+                Path.Combine(repoRoot, "data", "packs", "cold-war-1985", "pack.json"));
+            GameCapabilityCatalog capabilities = GameCapabilityCatalogLoader.LoadFromModRoot(repoRoot);
+
+            var arsenalIds = new HashSet<string>(
+                arsenal.Units.Select(u => u.Id), StringComparer.OrdinalIgnoreCase);
+            var modernIds = new HashSet<string>(
+                modern.Units.Select(u => u.Id), StringComparer.Ordinal);
+            var coldWarIds = new HashSet<string>(
+                coldWar.Units.Select(u => u.Id), StringComparer.Ordinal);
+            var capabilityIds = new HashSet<string>(
+                capabilities.Structures.Select(s => s.Id), StringComparer.Ordinal);
+            var capabilityRoles = new HashSet<string>(
+                capabilities.Structures.SelectMany(s => s.UnlockedUnitRoles), StringComparer.Ordinal);
+
+            Assert(arsenalIds.Count == arsenal.Units.Count, "Arsenal catalog must contain unique unit ids.");
+            Assert(modernIds.Count == modern.Units.Count, "modern-default pack must contain unique unit ids.");
+            Assert(coldWarIds.Count == coldWar.Units.Count, "cold-war-1985 merged pack must contain unique unit ids.");
+            Assert(capabilityIds.Count == capabilities.Structures.Count, "GameCapabilityCatalog must contain unique structure ids.");
+
+            foreach (string requiredStructureId in GameCapabilityCatalogLoader.RequiredStructureIds)
+            {
+                Assert(capabilityIds.Contains(requiredStructureId),
+                    "GameCapabilityCatalog missing required structure id: " + requiredStructureId);
+            }
+
+            string[] expectedModernUnitIds =
+            {
+                "mbt.vanguard_mk4", "mbt.bastion_m80", "ifv.lynx_30", "ifv.strider_8x8",
+                "arty.thunder_155", "arty.salvo_mlrs", "sam.aegis_lr", "sam.dart_shorad",
+                "radar.horizon_3d", "uav.kestrel_isr", "uav.talon_ucav",
+                "naval.sentinel_opv", "naval.corvette_lsm"
+            };
+            Assert(modernIds.SetEquals(expectedModernUnitIds),
+                "modern-default pack unit id set drifted from expected canonical ids.");
+            Assert(modern.Units.Any(u => u.Category == "armor"), "modern-default pack missing armor category.");
+            Assert(coldWar.Units.Any(u => u.Category == "armor"), "cold-war-1985 pack missing armor category.");
+            Assert(capabilityRoles.Contains("armor"), "GameCapabilityCatalog unlockedUnitRoles missing armor category.");
+            var modernCategories = new HashSet<string>(modern.Units.Select(u => u.Category), StringComparer.Ordinal);
+            var coldWarCategories = new HashSet<string>(coldWar.Units.Select(u => u.Category), StringComparer.Ordinal);
+            foreach (string category in modernCategories)
+            {
+                Assert(coldWarCategories.Contains(category),
+                    "cold-war-1985 pack missing modern-default category: " + category);
+                Assert(capabilityRoles.Contains(category),
+                    "GameCapabilityCatalog unlockedUnitRoles missing pack category: " + category);
+            }
+
+            foreach (string id in modernIds)
+            {
+                if (id == "uav.kestrel_isr" || id == "uav.talon_ucav")
+                {
+                    continue;
+                }
+
+                Assert(coldWarIds.Contains(id), "cold-war-1985 merged pack dropped modern-default unit id: " + id);
+            }
+
+            Assert(!coldWarIds.Contains("uav.kestrel_isr"), "cold-war-1985 must disable uav.kestrel_isr.");
+            Assert(!coldWarIds.Contains("uav.talon_ucav"), "cold-war-1985 must disable uav.talon_ucav.");
+            Assert(coldWarIds.Contains("air.falcon_85_recon"), "cold-war-1985 must add air.falcon_85_recon.");
+            Assert(coldWarIds.Contains("air.sabre_85_strike"), "cold-war-1985 must add air.sabre_85_strike.");
+            Assert(coldWarIds.Contains("arty.tempest_85_rocket"), "cold-war-1985 must add arty.tempest_85_rocket.");
+
+            int checkedAliases = 0;
+            foreach (KeyValuePair<string, string> alias in ArsenalCatalog.QuickSpamAliases)
+            {
+                Assert(!string.IsNullOrWhiteSpace(alias.Key) && !string.IsNullOrWhiteSpace(alias.Value),
+                    "QuickSpamAliases must not contain blank keys or values.");
+                Assert(arsenal.TryGetById(alias.Value, out ArsenalUnitDefinition unit) && unit != null,
+                    "Quick-spam alias '" + alias.Key + "' resolves to unknown arsenal id '" + alias.Value + "'.");
+                Assert(string.Equals(unit.Id, alias.Value, StringComparison.OrdinalIgnoreCase),
+                    "Quick-spam alias '" + alias.Key + "' case-mismatches arsenal id '" + alias.Value + "'.");
+                checkedAliases++;
+            }
+
+            string[] canonicalAliasTargets =
+            {
+                "micro_fpv_kamikaze_drone", "rifle_squad", "mortar_squad_81mm", "spg_howitzer_155mm",
+                "precision_mlrs_himars", "main_battle_tank", "mobile_medium_sam_tel", "attack_helicopter",
+                "multirole_strike_jet", "fast_patrol_boat", "tracked_ifv", "male_strike_uav"
+            };
+            foreach (string target in canonicalAliasTargets)
+            {
+                Assert(arsenalIds.Contains(target), "QuickSpamAliases canonical target missing from ArsenalCatalog: " + target);
+                Assert(ArsenalCatalog.QuickSpamAliases.Values.Contains(target),
+                    "QuickSpamAliases missing canonical target: " + target);
+            }
+
+            Assert(checkedAliases == ArsenalCatalog.QuickSpamAliases.Count,
+                "Every QuickSpamAliases entry must be validated.");
+            Assert(checkedAliases >= 17, "Expected at least 17 canonical quick-spam aliases, got " + checkedAliases);
+        }
+
+        private static void TestGameCapabilityAndArsenalFacilityRoleParity()
+        {
+            string repoRoot = FindRepoRoot();
+            ArsenalCatalog arsenal = ArsenalCatalogLoader.LoadFromFile(ResolveCatalogPath());
+            GameCapabilityCatalog capabilities = GameCapabilityCatalogLoader.LoadFromModRoot(repoRoot);
+
+            var arsenalRoles = new HashSet<string>(
+                arsenal.Units.Select(u => u.RequiredFacilityRole), StringComparer.Ordinal);
+            string[] requiredArsenalRoles =
+            {
+                "Airbase", "ArmorFactory", "ArtilleryDepot", "Barracks", "CoastalDefense",
+                "DroneWorkshop", "FortificationYard", "MissileWorks", "MotorPool", "NavalYard"
+            };
+
+            foreach (string role in requiredArsenalRoles)
+            {
+                Assert(arsenalRoles.Contains(role), "ArsenalCatalog missing requiredFacilityRole: " + role);
+            }
+
+            Assert(arsenalRoles.Count == requiredArsenalRoles.Length,
+                "ArsenalCatalog requiredFacilityRole set drifted: expected " + requiredArsenalRoles.Length +
+                ", got " + arsenalRoles.Count);
+
+            foreach (ArsenalUnitDefinition unit in arsenal.Units)
+            {
+                Assert(arsenalRoles.Contains(unit.RequiredFacilityRole),
+                    "Arsenal unit '" + unit.Id + "' has unregistered facility role: " + unit.RequiredFacilityRole);
+            }
+
+            var capabilityRoles = new HashSet<string>(
+                capabilities.Structures.SelectMany(s => s.UnlockedUnitRoles), StringComparer.Ordinal);
+            foreach (string capabilityRole in capabilityRoles)
+            {
+                Assert(!string.IsNullOrWhiteSpace(capabilityRole), "GameCapabilityCatalog contains blank unlockedUnitRole.");
+            }
+
+            Assert(capabilityRoles.Contains("infantry") && capabilityRoles.Contains("garrison")
+                && capabilityRoles.Contains("logistics") && capabilityRoles.Contains("maritime_convoy"),
+                "GameCapabilityCatalog missing non-pack support roles.");
         }
 
         private static void TestExactReplenishment()

@@ -2,6 +2,9 @@
 bin/
 obj/
 artifacts/
+dist/
+tools/HarmonyAbiCheck/bin/
+tools/HarmonyAbiCheck/obj/
 
 # IDE / user state
 .vs/
