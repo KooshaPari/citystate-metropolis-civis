@@ -20,6 +20,7 @@ namespace Civis.Metropolis.SoakHarness
             Run("ScenarioA_1000DayPeaceCoexistence_ZeroWarsZeroMaxFieldsZeroDrift", () => ScenarioA_PeaceCoexistence.Run(repoRoot));
             Run("ScenarioB_365DayCombinedArmsEscalation_FullStack", () => ScenarioB_CombinedArmsEscalation.Run(repoRoot));
             Run("ScenarioC_DifficultyTierPolicyCalibration_MonotonicZeroCheat", () => ScenarioC_DifficultyCalibration.Run(repoRoot));
+            Run("ScenarioD_500DayControlAndStrainLongRun_ZeroExceptionsZeroDrift", () => ScenarioD_ControlAndStrainLongRun.Run(repoRoot));
 
             Console.WriteLine();
             Console.WriteLine($"SOAK SUMMARY: passed={_passed}, failed={_failed}, total={_passed + _failed}");
