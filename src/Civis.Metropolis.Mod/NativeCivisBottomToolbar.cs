@@ -847,17 +847,14 @@ namespace Civis.Metropolis.Mod
             TextMeshProUGUI tmp = buttonGo.GetComponentInChildren<TextMeshProUGUI>(true);
             if (tmp == null)
             {
-                GameObject txtGo = new GameObject("Label", typeof(RectTransform), typeof(Image), typeof(TextMeshProUGUI));
+                GameObject txtGo = new GameObject("Label", typeof(RectTransform));
                 txtGo.transform.SetParent(buttonGo.transform, false);
                 RectTransform trt = txtGo.GetComponent<RectTransform>();
                 trt.anchorMin = Vector2.zero;
                 trt.anchorMax = Vector2.one;
                 trt.offsetMin = Vector2.zero;
                 trt.offsetMax = Vector2.zero;
-                Image plate = txtGo.GetComponent<Image>();
-                plate.color = CivisPlateColor;
-                plate.raycastTarget = false;
-                tmp = txtGo.GetComponent<TextMeshProUGUI>();
+                tmp = txtGo.AddComponent<TextMeshProUGUI>();
             }
             else
             {
@@ -917,6 +914,7 @@ namespace Civis.Metropolis.Mod
             chipRt.sizeDelta = new Vector2(230f, 26f);
             Image chipImg = _hudChipGo.GetComponent<Image>();
             chipImg.color = new Color(0.05f, 0.08f, 0.12f, 0.72f);
+            chipImg.raycastTarget = true;
 
             ApplyButtonLabel(_hudChipGo, "[F10] Civis | [F9] Overlay");
             UpdateCivisStrainChip();
@@ -1155,17 +1153,14 @@ namespace Civis.Metropolis.Mod
             TextMeshProUGUI tmp = go.GetComponentInChildren<TextMeshProUGUI>(true);
             if (tmp == null)
             {
-                var txtGo = new GameObject("Label", typeof(RectTransform), typeof(Image), typeof(TextMeshProUGUI));
+                var txtGo = new GameObject("Label", typeof(RectTransform));
                 txtGo.transform.SetParent(go.transform, false);
                 RectTransform trt = txtGo.GetComponent<RectTransform>();
                 trt.anchorMin = Vector2.zero;
                 trt.anchorMax = Vector2.one;
                 trt.offsetMin = Vector2.zero;
                 trt.offsetMax = Vector2.zero;
-                Image labelPlate = txtGo.GetComponent<Image>();
-                labelPlate.color = CivisPlateColor;
-                labelPlate.raycastTarget = false;
-                tmp = txtGo.GetComponent<TextMeshProUGUI>();
+                tmp = txtGo.AddComponent<TextMeshProUGUI>();
             }
             else
             {
