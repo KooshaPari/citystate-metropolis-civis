@@ -35,6 +35,7 @@ namespace Civis.Metropolis.Tests
             run("M2M3_SaveCodec_CompactsLargeLedger_PreventsMaxFieldsPerBlockOverflow", () => TestSaveCodecLargeLedgerCompaction(repoRoot));
             run("M2M3_SaveCodec_RejectsRootFieldOverflow_WithCapacityDiagnostic", () => TestSaveCodecRootFieldGuard(repoRoot));
             run("V074_SaveCodec_ChunksUrbanStateAboveMaxFieldsPerBlock_AndKeepsLegacyCompat", () => TestSaveCodecUrbanStateChunking(repoRoot));
+            run("DEEPSOAK_SaveCodec_SingleHugeSettlementAndPlan_ChunkedRoundTrip", () => TestSaveCodecSingleHugeSettlementAndPlan(repoRoot));
         }
 
         private static void Assert(bool condition, string message)
@@ -1498,6 +1499,301 @@ namespace Civis.Metropolis.Tests
                     && legacy.UrbanState.Checkpoints[0].CumulativeTollRevenueMinor == 12345L,
                     "Legacy checkpoint deserialization failed.");
             }
+        }
+
+        private static void TestSaveCodecSingleHugeSettlementAndPlan(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 20261230UL, cityId: "deep-soak-huge-single");
+
+            const int hugeEdgeCount = 3400;
+            const int hugeBuildingCount = 3200;
+            const int hugeSiteCount = 3100;
+            const int hugeJunctionCount = 3200;
+            const int hugeRoadCount = 3100;
+            const int hugeParcelCount = 3600;
+
+            var state = new PolitySettlementState { PolityId = LivingWorldController.PlayerPolityId };
+            state.RoadGraph.InitializeOrigin(0f, 0f, new TileCoord(8, 8));
+            state.RoadGraph.AnchorResolved = true;
+
+            // 3400 edges in a deterministic connected serpentine lattice containing (0,0).
+            int sx = 0;
+            int sy = 0;
+            for (int e = 0; e < hugeEdgeCount; e++)
+            {
+                int nx = sx + 1;
+                int ny = sy;
+                if (nx >= 68 || (sy % 2 == 1 && sx == 0))
+                {
+                    nx = sx;
+                    ny = sy + 1;
+                }
+                else if (sy % 2 == 1)
+                {
+                    nx = sx - 1;
+                    ny = sy;
+                }
+
+                state.RoadGraph.RestoreEdge(new RoadGridEdge(sx, sy, nx, ny, 12));
+                sx = nx;
+                sy = ny;
+            }
+            for (uint s = 1u; s <= hugeSiteCount; s++)
+            {
+                state.MarkSiteBuilt(500000u + s);
+            }
+            for (int i = 0; i < hugeBuildingCount; i++)
+            {
+                state.BuiltBuildings.Add(new PlannedBuildingPlacement(
+                    (i % 64) * 40f,
+                    (i / 64) * 40f,
+                    (i % 360) * 1f,
+                    2 + (i % 3),
+                    2 + (i % 3),
+                    1 + (i % 8),
+                    (BuildingStyleKind)(i % 5)));
+            }
+
+            var plan = new PersistedUrbanPlan
+            {
+                PolityId = LivingWorldController.PlayerPolityId,
+                Personality = 2,
+                CurrentPhase = 3,
+                AnchorXMm = 1000,
+                AnchorZMm = -2000,
+                AxisYawMilliDeg = 90000
+            };
+            for (int i = 0; i < hugeJunctionCount; i++)
+            {
+                plan.Junctions.Add(new PersistedUrbanJunction
+                {
+                    JunctionId = i + 1, XMm = i * 17, ZMm = -i * 13, ElevationMm = i % 900
+                });
+            }
+            for (int i = 0; i < hugeRoadCount; i++)
+            {
+                plan.Roads.Add(new PersistedUrbanRoad
+                {
+                    SegmentId = i + 1, JunctionA = (i % hugeJunctionCount) + 1,
+                    JunctionB = ((i + 1) % hugeJunctionCount) + 1,
+                    Class = i % 3, WidthMm = 12000 + (i % 500), MaxGradeBp = i % 1200, Phase = i % 4
+                });
+            }
+            for (int i = 0; i < hugeParcelCount; i++)
+            {
+                plan.Parcels.Add(new PersistedUrbanParcel
+                {
+                    ParcelId = i + 1, PolityId = (int)LivingWorldController.PlayerPolityId,
+                    ZoneKind = i % 4, FacilityRole = (i % 3) - 1,
+                    CenterXMm = i * 11, CenterZMm = -i * 7,
+                    WidthMm = 4000 + (i % 900), DepthMm = 5000 + (i % 700),
+                    YawMilliDeg = i % 360000, Stories = 1 + (i % 9), StyleSeed = i % 23,
+                    NeedsPerimeterFence = (i % 2) == 0, FrontingSegmentId = (i % hugeRoadCount) + 1,
+                    Phase = i % 4
+                });
+            }
+
+            // Exactly one SettlementState and one PersistedUrbanPlan carry every oversized list.
+            var settlements = new List<PolitySettlementState> { state };
+            var urban = new CivisUrbanPersistenceState { Plans = new List<PersistedUrbanPlan> { plan } };
+            var envelope = new CivisMetropolisSaveEnvelope
+            {
+                FormatVersion = CivisMetropolisSaveCodec.CurrentFormatVersion,
+                ModVersion = "0.8.0",
+                CoreCommitSha = CoreSelfCheck.PinnedCoreCommitSha,
+                ActivePackId = pack.PackId,
+                MapWorldSizeMeters = ctrl.Bounds.WorldSizeMeters,
+                MapGridDimension = ctrl.Grid.GridDimension,
+                MapIsExtended = ctrl.Bounds.IsExtendedMap,
+                MapBounds = ctrl.Bounds,
+                GodSandbox = ctrl.SandboxSettings.Clone(),
+                SettlementStates = settlements,
+                UrbanState = urban,
+                World = ctrl.World
+            };
+
+            byte[] bytes = CivisMetropolisSaveCodec.Serialize(envelope);
+            CivisMetropolisSaveEnvelope restored = CivisMetropolisSaveCodec.Deserialize(bytes, CivisSaveLoadOptions.StrictTest());
+
+            Assert(restored.SettlementStates.Count == 1, "Expected exactly 1 restored settlement state");
+            PolitySettlementState rs = restored.SettlementStates[0];
+            Assert(rs.RoadGraph.EdgeCount == hugeEdgeCount,
+                "Huge RoadGraph edge count lost: " + rs.RoadGraph.EdgeCount + " != " + hugeEdgeCount);
+            Assert(rs.RoadGraph.IsFullyConnected(),
+                "Restored 3400-edge RoadGraph must remain fully connected");
+            Assert(rs.BuiltBuildings.Count == hugeBuildingCount,
+                "Huge BuiltBuildings count lost: " + rs.BuiltBuildings.Count + " != " + hugeBuildingCount);
+            Assert(rs.BuiltSiteIds.Count == hugeSiteCount,
+                "Huge BuiltSiteIds count lost: " + rs.BuiltSiteIds.Count + " != " + hugeSiteCount);
+
+            for (int e = 0; e < hugeEdgeCount; e++)
+            {
+                RoadGridEdge expected = state.RoadGraph.Edges[e];
+                RoadGridEdge actual = rs.RoadGraph.Edges[e];
+                Assert(expected.Equals(actual), "RoadGraph edge mismatch at index " + e);
+            }
+            for (int b = 0; b < hugeBuildingCount; b++)
+            {
+                PlannedBuildingPlacement expected = state.BuiltBuildings[b];
+                PlannedBuildingPlacement actual = rs.BuiltBuildings[b];
+                Assert(expected.X == actual.X && expected.Z == actual.Z && expected.YawDegrees == actual.YawDegrees
+                    && expected.FootprintCols == actual.FootprintCols && expected.FootprintRows == actual.FootprintRows
+                    && expected.Floors == actual.Floors && expected.Style == actual.Style,
+                    "BuiltBuildings entry mismatch at index " + b);
+            }
+            for (uint s = 1u; s <= hugeSiteCount; s++)
+            {
+                Assert(rs.HasBuiltSite(500000u + s), "BuiltSiteIds entry missing at " + s);
+            }
+
+            Assert(restored.UrbanState.Plans.Count == 1, "Expected exactly 1 restored urban plan");
+            PersistedUrbanPlan rp = restored.UrbanState.Plans[0];
+            Assert(rp.Junctions.Count == hugeJunctionCount, "Huge Junctions lost: " + rp.Junctions.Count);
+            Assert(rp.Roads.Count == hugeRoadCount, "Huge Roads lost: " + rp.Roads.Count);
+            Assert(rp.Parcels.Count == hugeParcelCount, "Huge Parcels lost: " + rp.Parcels.Count);
+            for (int i = 0; i < hugeJunctionCount; i++)
+            {
+                Assert(rp.Junctions[i].JunctionId == plan.Junctions[i].JunctionId
+                    && rp.Junctions[i].XMm == plan.Junctions[i].XMm
+                    && rp.Junctions[i].ZMm == plan.Junctions[i].ZMm
+                    && rp.Junctions[i].ElevationMm == plan.Junctions[i].ElevationMm,
+                    "Junction mismatch at index " + i);
+            }
+            for (int i = 0; i < hugeRoadCount; i++)
+            {
+                Assert(rp.Roads[i].SegmentId == plan.Roads[i].SegmentId
+                    && rp.Roads[i].JunctionA == plan.Roads[i].JunctionA
+                    && rp.Roads[i].JunctionB == plan.Roads[i].JunctionB
+                    && rp.Roads[i].Class == plan.Roads[i].Class
+                    && rp.Roads[i].WidthMm == plan.Roads[i].WidthMm
+                    && rp.Roads[i].MaxGradeBp == plan.Roads[i].MaxGradeBp,
+                    "Road mismatch at index " + i);
+            }
+            for (int i = 0; i < hugeParcelCount; i++)
+            {
+                Assert(rp.Parcels[i].ParcelId == plan.Parcels[i].ParcelId
+                    && rp.Parcels[i].CenterXMm == plan.Parcels[i].CenterXMm
+                    && rp.Parcels[i].CenterZMm == plan.Parcels[i].CenterZMm
+                    && rp.Parcels[i].StyleSeed == plan.Parcels[i].StyleSeed
+                    && rp.Parcels[i].NeedsPerimeterFence == plan.Parcels[i].NeedsPerimeterFence
+                    && rp.Parcels[i].FrontingSegmentId == plan.Parcels[i].FrontingSegmentId,
+                    "Parcel mismatch at index " + i);
+            }
+
+            // Legacy unchunked single-block settlement + plan payload must still deserialize losslessly.
+            using (var stream = new MemoryKeyedStream())
+            {
+                stream.Write(0x4D535643u);
+                var header = new KeyedBlockWriter();
+                header.WriteInt32(CivisMetropolisSaveCodec.FormatVersionKey, CivisMetropolisSaveCodec.CurrentFormatVersion);
+                header.WriteString("mod_version", "0.7.4");
+                header.WriteString("world_checksum", KeyedSerializer.WorldChecksum(ctrl.World));
+                header.WriteBlock("settlement_states", ss =>
+                {
+                    ss.WriteInt32("count", 1);
+                    ss.WriteBlock("s_0", item =>
+                    {
+                        item.WriteUInt32("polity_id", LivingWorldController.PlayerPolityId);
+                        item.WriteInt32("dev_stage", 4);
+                        item.WriteInt32("built_site_count", 2);
+                        item.WriteUInt32("built_site_0", 700u);
+                        item.WriteUInt32("built_site_1", 701u);
+                        item.WriteBlock("road_graph", rgb =>
+                        {
+                            rgb.WriteFloat32("ox", 1f);
+                            rgb.WriteFloat32("oz", 2f);
+                            rgb.WriteInt32("otx", 8);
+                            rgb.WriteInt32("oty", 8);
+                            rgb.WriteBool("resolved", true);
+                            rgb.WriteInt32("edge_count", 1);
+                            rgb.WriteBlock("e_0", eb =>
+                            {
+                                eb.WriteInt32("ax", 0);
+                                eb.WriteInt32("ay", 0);
+                                eb.WriteInt32("bx", 0);
+                                eb.WriteInt32("by", 1);
+                                eb.WriteInt32("w", 12);
+                            });
+                        });
+                        item.WriteBlock("buildings", bb =>
+                        {
+                            bb.WriteInt32("count", 1);
+                            bb.WriteBlock("b_0", bitem =>
+                            {
+                                bitem.WriteFloat32("x", 42f);
+                                bitem.WriteFloat32("z", 84f);
+                                bitem.WriteFloat32("yaw", 90f);
+                                bitem.WriteInt32("cols", 2);
+                                bitem.WriteInt32("rows", 2);
+                                bitem.WriteInt32("floors", 3);
+                                bitem.WriteInt32("style", 2);
+                            });
+                        });
+                    });
+                });
+                header.WriteBlock("urban_state", us =>
+                {
+                    us.WriteInt32("plan_count", 1);
+                    us.WriteBlock("p_0", pb =>
+                    {
+                        pb.WriteUInt32("polity_id", LivingWorldController.PlayerPolityId);
+                        pb.WriteInt32("junction_count", 1);
+                        pb.WriteBlock("j_0", jb =>
+                        {
+                            jb.WriteInt32("id", 5);
+                            jb.WriteInt32("x", 100);
+                            jb.WriteInt32("z", 200);
+                            jb.WriteInt32("y", 300);
+                        });
+                        pb.WriteInt32("road_count", 1);
+                        pb.WriteBlock("r_0", rb =>
+                        {
+                            rb.WriteInt32("id", 9);
+                            rb.WriteInt32("a", 5);
+                            rb.WriteInt32("b", 6);
+                            rb.WriteInt32("class", 1);
+                            rb.WriteInt32("width_mm", 12000);
+                            rb.WriteInt32("grade_bp", 100);
+                            rb.WriteInt32("phase", 0);
+                        });
+                        pb.WriteInt32("parcel_count", 1);
+                        pb.WriteBlock("q_0", qb =>
+                        {
+                            qb.WriteInt32("parcel_id", 17);
+                            qb.WriteInt32("polity_id", (int)LivingWorldController.PlayerPolityId);
+                            qb.WriteInt32("zone", 2);
+                            qb.WriteInt32("role", 1);
+                            qb.WriteInt32("cx", 10);
+                            qb.WriteInt32("cz", 20);
+                            qb.WriteInt32("w", 30);
+                            qb.WriteInt32("d", 40);
+                            qb.WriteInt32("yaw", 0);
+                            qb.WriteInt32("stories", 2);
+                            qb.WriteInt32("style", 3);
+                            qb.WriteBool("fence", true);
+                            qb.WriteInt32("fronting", 9);
+                            qb.WriteInt32("phase", 1);
+                        });
+                    });
+                });
+                header.FlushTo(stream);
+                KeyedSerializer.WriteWorld(ctrl.World, stream);
+
+                CivisMetropolisSaveEnvelope legacy = CivisMetropolisSaveCodec.Deserialize(stream.ToArray(), CivisSaveLoadOptions.Production());
+                Assert(legacy.SettlementStates.Count == 1 && legacy.SettlementStates[0].RoadGraph.EdgeCount == 1,
+                    "Legacy settlement road graph deserialization failed.");
+                Assert(legacy.SettlementStates[0].BuiltBuildings.Count == 1 && legacy.SettlementStates[0].BuiltBuildings[0].X == 42f,
+                    "Legacy settlement building deserialization failed.");
+                Assert(legacy.SettlementStates[0].BuiltSiteIds.Count == 2 && legacy.SettlementStates[0].HasBuiltSite(701u),
+                    "Legacy settlement site IDs deserialization failed.");
+                Assert(legacy.UrbanState.Plans.Count == 1 && legacy.UrbanState.Plans[0].Junctions.Count == 1
+                    && legacy.UrbanState.Plans[0].Roads.Count == 1 && legacy.UrbanState.Plans[0].Parcels[0].ParcelId == 17,
+                    "Legacy urban plan deserialization failed.");
+            }
+
+            ctrl.World.AssertAllInvariants();
         }
 
         private static string QuantizeKey(float x, float z)
