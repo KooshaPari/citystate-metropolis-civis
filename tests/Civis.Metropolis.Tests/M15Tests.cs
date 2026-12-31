@@ -1657,12 +1657,16 @@ namespace Civis.Metropolis.Tests
             {
                 Assert(rp.Junctions[i].JunctionId == plan.Junctions[i].JunctionId
                     && rp.Junctions[i].XMm == plan.Junctions[i].XMm
+                    && rp.Junctions[i].ZMm == plan.Junctions[i].ZMm
                     && rp.Junctions[i].ElevationMm == plan.Junctions[i].ElevationMm,
                     "Junction mismatch at index " + i);
             }
             for (int i = 0; i < hugeRoadCount; i++)
             {
                 Assert(rp.Roads[i].SegmentId == plan.Roads[i].SegmentId
+                    && rp.Roads[i].JunctionA == plan.Roads[i].JunctionA
+                    && rp.Roads[i].JunctionB == plan.Roads[i].JunctionB
+                    && rp.Roads[i].Class == plan.Roads[i].Class
                     && rp.Roads[i].WidthMm == plan.Roads[i].WidthMm
                     && rp.Roads[i].MaxGradeBp == plan.Roads[i].MaxGradeBp,
                     "Road mismatch at index " + i);
@@ -1671,8 +1675,10 @@ namespace Civis.Metropolis.Tests
             {
                 Assert(rp.Parcels[i].ParcelId == plan.Parcels[i].ParcelId
                     && rp.Parcels[i].CenterXMm == plan.Parcels[i].CenterXMm
+                    && rp.Parcels[i].CenterZMm == plan.Parcels[i].CenterZMm
                     && rp.Parcels[i].StyleSeed == plan.Parcels[i].StyleSeed
-                    && rp.Parcels[i].NeedsPerimeterFence == plan.Parcels[i].NeedsPerimeterFence,
+                    && rp.Parcels[i].NeedsPerimeterFence == plan.Parcels[i].NeedsPerimeterFence
+                    && rp.Parcels[i].FrontingSegmentId == plan.Parcels[i].FrontingSegmentId,
                     "Parcel mismatch at index " + i);
             }
 
