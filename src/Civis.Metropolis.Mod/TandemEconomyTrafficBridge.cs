@@ -586,11 +586,12 @@ namespace Civis.Metropolis.Mod
 
             bool isPlayer = polityId == LivingWorldController.PlayerPolityId;
             int mult = isPlayer ? 2 : 1;
+            int bonus = _mod.Settings != null ? _mod.Settings.StartingMaterialUnits : 0;
 
             Engine.SeedInitialStock(polityId, hqSiteId, MaterialGood.Food, 40 * mult);
-            Engine.SeedInitialStock(polityId, hqSiteId, MaterialGood.Fuel, 35 * mult);
-            Engine.SeedInitialStock(polityId, hqSiteId, MaterialGood.SteelParts, 45 * mult);
-            Engine.SeedInitialStock(polityId, hqSiteId, MaterialGood.Munitions, 30 * mult);
+            Engine.SeedInitialStock(polityId, hqSiteId, MaterialGood.Fuel, 35 * mult + bonus);
+            Engine.SeedInitialStock(polityId, hqSiteId, MaterialGood.SteelParts, 45 * mult + bonus);
+            Engine.SeedInitialStock(polityId, hqSiteId, MaterialGood.Munitions, 30 * mult + bonus);
             Engine.SeedInitialStock(polityId, hqSiteId, MaterialGood.PowerReserve, 30 * mult);
         }
 

@@ -835,14 +835,13 @@ namespace Civis.Metropolis.Mod
                 + supplySites * UnitSpamProductionEngine.DailyMunitionsPerSupplySite));
 
             // M6 fix: ReconcileProductionCosts debits "construction_materials", "fuel" and
-            // "munitions" from world.Inventory, whereas SeedInitialStock credits the core IDs
-            // ("construction_materials" for SteelParts, "fuel" for Fuel, "small_arms_ammo"
-            // for Munitions). Mirror the funded production increase into those exact inventory
-            // resource IDs once per credit delta so multirole_strike_jet and all 34 arsenal
-            // units reconcile with 0 short-stock skips.
-            CreditProductionInventory(polityId, "construction_materials", fundedSteel, steel);
-            CreditProductionInventory(polityId, "fuel", fundedFuel, fuelValue);
-            CreditProductionInventory(polityId, "munitions", fundedMunitions, munitions);
+            // "small_arms_ammo" from world.Inventory, whereas SeedInitialStock credits the core IDs
+            // from MaterialGoodRegistry.ToCoreResourceId. Mirror the funded production increase
+            // into those exact inventory resource IDs once per credit delta so multirole_strike_jet
+            // and all 34 arsenal units reconcile with 0 short-stock skips and 0 unknown resource errors.
+            CreditProductionInventory(polityId, MaterialGoodRegistry.ToCoreResourceId(MaterialGood.SteelParts), fundedSteel, steel);
+            CreditProductionInventory(polityId, MaterialGoodRegistry.ToCoreResourceId(MaterialGood.Fuel), fundedFuel, fuelValue);
+            CreditProductionInventory(polityId, MaterialGoodRegistry.ToCoreResourceId(MaterialGood.Munitions), fundedMunitions, munitions);
 
             if (fundedSteel <= 0 && fundedFuel <= 0 && fundedMunitions <= 0)
             {
@@ -1150,11 +1149,11 @@ namespace Civis.Metropolis.Mod
                         "arsenal_production_cash:" + unit.Id, batch.Day);
                 }
 
-                PostStoreConsumption("construction_materials", checked(unit.SteelCost * spawned),
+                PostStoreConsumption(MaterialGoodRegistry.ToCoreResourceId(MaterialGood.SteelParts), checked(unit.SteelCost * spawned),
                     ownerKey, siteKey, batch, unit.Id);
-                PostStoreConsumption("fuel", checked(unit.FuelCost * spawned),
+                PostStoreConsumption(MaterialGoodRegistry.ToCoreResourceId(MaterialGood.Fuel), checked(unit.FuelCost * spawned),
                     ownerKey, siteKey, batch, unit.Id);
-                PostStoreConsumption("munitions", checked(unit.MunitionsCost * spawned),
+                PostStoreConsumption(MaterialGoodRegistry.ToCoreResourceId(MaterialGood.Munitions), checked(unit.MunitionsCost * spawned),
                     ownerKey, siteKey, batch, unit.Id);
                 polity.TreasuryMinor = _controller.World.Ledger.Balance(ownerKey, "cash");
             }
@@ -1370,16 +1369,31 @@ namespace Civis.Metropolis.Mod
                     continue;
                 }
 
+                int patrolBudget = _mod.Settings != null
+                    ? Mathf.Clamp(_mod.Settings.maxActivePatrols, 20, LivingPatrolEngine.MaxAmbientPatrols)
+                    : 120;
+                if (_patrols.ActiveCount >= patrolBudget)
+                {
+                    break;
+                }
+
                 long hqX = GetPolityHqX(controller, polityId);
                 long hqZ = GetPolityHqZ(controller, polityId);
 
                 TryGroundRoute(polityId, PatrolEntityKind.InfantryFireteam, hqX, hqZ, 6L);
+                if (_patrols.ActiveCount >= patrolBudget) continue;
                 TryGroundRoute(polityId, PatrolEntityKind.Mrap, hqX + CmPerTile, hqZ, 8L);
+                if (_patrols.ActiveCount >= patrolBudget) continue;
                 TryGroundRoute(polityId, PatrolEntityKind.Ifv, hqX, hqZ + CmPerTile, 8L);
+                if (_patrols.ActiveCount >= patrolBudget) continue;
                 TryGroundRoute(polityId, PatrolEntityKind.SupplyTruck, hqX + CmPerTile, hqZ + CmPerTile, 10L);
+                if (_patrols.ActiveCount >= patrolBudget) continue;
                 TryAirOrbit(polityId, PatrolEntityKind.AttackHelicopter, hqX, hqZ, 24000L);
+                if (_patrols.ActiveCount >= patrolBudget) continue;
                 TryAirOrbit(polityId, PatrolEntityKind.ReconUav, hqX, hqZ, 36000L);
+                if (_patrols.ActiveCount >= patrolBudget) continue;
                 TryAirOrbit(polityId, PatrolEntityKind.CapFighter, hqX, hqZ, 48000L);
+                if (_patrols.ActiveCount >= patrolBudget) continue;
                 TryNavalPatrol(polityId, hqX, hqZ);
             }
         }
@@ -1564,6 +1578,11 @@ namespace Civis.Metropolis.Mod
         }
 
         private void EvaluateDelegation()
+        {
+            EvaluateDelegationNow();
+        }
+
+        public void EvaluateDelegationNow()
         {
             if (_controller == null || _controller.World == null || _controller.World.Polities == null
                 || _controller.SandboxSettings == null || !_controller.SandboxSettings.AiAutonomyEnabled)

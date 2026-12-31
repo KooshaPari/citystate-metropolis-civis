@@ -98,6 +98,11 @@ namespace Civis.Metropolis.Mod
         private const float NativeFontSizePx = 30f;
         private const float CloneFontSizePx = 24f;
         private const float TopButtonRowHeightPx = 64f;
+        // Dark slate/navy plate for Civis buttons so off-white labels always read crisply
+        // even when a vanilla/mod template button carries a light/white background sprite.
+        private static readonly Color CivisPlateColor = new Color(0.14f, 0.19f, 0.27f, 0.94f);
+        private static readonly Color CivisTextColor = new Color(0.96f, 0.95f, 0.90f, 1f);
+        private static readonly Color CivisMutedPlateColor = new Color(0.11f, 0.15f, 0.22f, 0.92f);
 
         private readonly CivisMetropolisMod _mod;
         private readonly ConditionalWeakTable<LotData, CivisParcelMeta> _parcelMetaTable = new ConditionalWeakTable<LotData, CivisParcelMeta>();
@@ -183,6 +188,12 @@ namespace Civis.Metropolis.Mod
             if (_civisSubBarGo != null)
             {
                 _civisSubBarGo.SetActive(active);
+                if (active)
+                {
+                    // The panel is animated by Utils.SlidePanelY; force the layout to settle
+                    // synchronously on the main thread so clicks land on the rebuilt buttons.
+                    LayoutRebuilder.ForceRebuildLayoutImmediate(_civisSubBarGo.GetComponent<RectTransform>());
+                }
             }
         }
 
@@ -191,6 +202,10 @@ namespace Civis.Metropolis.Mod
             if (_zoningCivisStripGo != null)
             {
                 _zoningCivisStripGo.SetActive(active);
+                if (active)
+                {
+                    LayoutRebuilder.ForceRebuildLayoutImmediate(_zoningCivisStripGo.GetComponent<RectTransform>());
+                }
             }
         }
 
@@ -572,25 +587,22 @@ namespace Civis.Metropolis.Mod
             RectTransform rt = go.GetComponent<RectTransform>();
             if (rt != null)
             {
-                // SGModUIResources.Place-equivalent: top-left anchored, explicit canvas-unit
-                // size, unit scale. Keep the sibling x/y from the surrounding native buttons.
-                rt.pivot = new Vector2(0f, 1f);
-                rt.anchorMin = new Vector2(0f, 1f);
-                rt.anchorMax = new Vector2(0f, 1f);
+                // Preserve the cloned native button's exact pivot, anchors and size 1:1.
                 rt.localScale = Vector3.one;
             }
             if (useLayout)
             {
                 go.transform.SetAsLastSibling();
-                if (rt != null)
-                {
-                    rt.anchoredPosition = Vector2.zero;
-                    rt.sizeDelta = new Vector2(BottomBarButtonStepPx - 16f, TopButtonRowHeightPx);
-                }
+                // Preserve the cloned native RectTransform size/anchors/pivot 1:1.
+                LayoutElement templateLayout = templateBtn.GetComponent<LayoutElement>();
                 LayoutElement le = go.GetComponent<LayoutElement>() ?? go.AddComponent<LayoutElement>();
-                le.preferredWidth = BottomBarButtonStepPx - 16f;
-                le.preferredHeight = TopButtonRowHeightPx;
-                le.minWidth = le.preferredWidth;
+                if (templateLayout != null)
+                {
+                    le.preferredWidth = templateLayout.preferredWidth;
+                    le.preferredHeight = templateLayout.preferredHeight;
+                    le.minWidth = templateLayout.minWidth;
+                    le.minHeight = templateLayout.minHeight;
+                }
             }
             else if (rt != null)
             {
@@ -603,12 +615,11 @@ namespace Civis.Metropolis.Mod
                     ? minX - (slot + 1) * stride
                     : maxX + (slot + 1) * stride;
                 rt.anchoredPosition = new Vector2(x, refY);
-                rt.sizeDelta = new Vector2(BottomBarButtonStepPx - 16f, TopButtonRowHeightPx);
 
                 // Widen bottom_R if needed so the leftward buttons are inside its bounds.
-                if (rt.anchoredPosition.x < bottomR.rect.xMin)
+                if (rt.anchoredPosition.x + rt.sizeDelta.x < bottomR.rect.xMin)
                 {
-                    float expand = bottomR.rect.xMin - rt.anchoredPosition.x + 8f;
+                    float expand = bottomR.rect.xMin - (rt.anchoredPosition.x + rt.sizeDelta.x) + 8f;
                     bottomR.sizeDelta = new Vector2(bottomR.sizeDelta.x + expand, bottomR.sizeDelta.y);
                     bottomR.anchoredPosition = new Vector2(bottomR.anchoredPosition.x - expand * 0.5f, bottomR.anchoredPosition.y);
                 }
@@ -619,21 +630,80 @@ namespace Civis.Metropolis.Mod
             {
                 btn.onClick.RemoveAllListeners();
                 btn.onClick.AddListener(() => onClick?.Invoke());
-                if (iconVisible)
-                {
-                    Image img = btn.GetComponent<Image>();
-                    if (img != null) img.sprite = iconSprite;
-                }
+            }
+
+            // Clear cloned child Image decorations (TouristOffice pattern) so no bright
+            // leftover native badge paints a white rect behind our label.
+            ClearClonedChildImages(go);
+            Image topImg = btn != null ? btn.GetComponent<Image>() : go.GetComponent<Image>();
+            if (topImg != null)
+            {
+                // Keep the native 9-slice panel sprite for a cohesive edge, tinted dark slate.
+                topImg.color = CivisPlateColor;
+                topImg.raycastTarget = true;
+            }
+            if (btn != null)
+            {
+                btn.transition = Selectable.Transition.ColorTint;
+                ColorBlock colors = btn.colors;
+                colors.normalColor = Color.white;
+                colors.highlightedColor = new Color(1.22f, 1.16f, 0.92f, 1f);
+                colors.pressedColor = new Color(0.75f, 0.80f, 0.90f, 1f);
+                colors.selectedColor = Color.white;
+                btn.colors = colors;
             }
 
             ApplyButtonLabel(go, label);
             ApplyButtonTooltip(go, tooltip);
-            RegisterInToolsSpriteGroup(btn, iconSprite, toolId);
+            RegisterInToolsSpriteGroup(btn, btn != null ? btn.GetComponent<Image>() : null, toolId);
+            if (useLayout)
+            {
+                LayoutRebuilder.ForceRebuildLayoutImmediate(bottomR);
+            }
+        }
+
+        private static void ClearClonedChildImages(GameObject buttonGo)
+        {
+            if (buttonGo == null)
+            {
+                return;
+            }
+
+            Image[] childImages = buttonGo.GetComponentsInChildren<Image>(true);
+            for (int i = 0; i < childImages.Length; i++)
+            {
+                Image childImg = childImages[i];
+                if (childImg == null || childImg.gameObject == buttonGo)
+                {
+                    continue;
+                }
+
+                childImg.sprite = null;
+                childImg.color = Color.clear;
+                childImg.raycastTarget = false;
+                childImg.gameObject.SetActive(false);
+            }
         }
 
         private static void ApplyButtonTooltip(GameObject buttonGo, string tooltip)
         {
             if (buttonGo == null || string.IsNullOrEmpty(tooltip)) return;
+            try
+            {
+                ToolTipTrigger trigger = buttonGo.GetComponent<ToolTipTrigger>();
+                if (trigger == null)
+                {
+                    trigger = buttonGo.AddComponent<ToolTipTrigger>();
+                }
+                trigger.tooltipID = -2;
+                trigger.detail = () => tooltip;
+                return;
+            }
+            catch
+            {
+                // Fail-soft: fall back to reflective tooltip assignment below.
+            }
+
             try
             {
                 Component[] components = buttonGo.GetComponents<Component>();
@@ -669,6 +739,7 @@ namespace Civis.Metropolis.Mod
             SetCivisSubBarActive(true);
             SelectTab(1);
             ToolManager._.OpenBottomRight(true);
+            SetCivisSubBarActive(true);
         }
 
         private void SelectGodTopCategory()
@@ -678,6 +749,7 @@ namespace Civis.Metropolis.Mod
             SetCivisSubBarActive(true);
             SelectTab(2);
             ToolManager._.OpenBottomRight(true);
+            SetCivisSubBarActive(true);
         }
 
         /// <summary>
@@ -698,6 +770,9 @@ namespace Civis.Metropolis.Mod
             _zoningCivisStripGo = AddLayoutRow(zoningParent, "CivisZones", NativeRowHeightPx);
             HorizontalLayoutGroup layout = _zoningCivisStripGo.GetComponent<HorizontalLayoutGroup>();
             layout.childAlignment = TextAnchor.MiddleLeft;
+            Image stripBg = _zoningCivisStripGo.AddComponent<Image>();
+            stripBg.color = CivisMutedPlateColor;
+            stripBg.raycastTarget = false;
             for (int i = 0; i < MilitaryParcels.Length; i++)
             {
                 MilitaryParcelDef def = MilitaryParcels[i];
@@ -706,6 +781,7 @@ namespace Civis.Metropolis.Mod
                     CivisZoneButtonWidthPx, () => SelectMilitaryParcelTool(def));
             }
             _zoningCivisStripGo.SetActive(false);
+            LayoutRebuilder.ForceRebuildLayoutImmediate(_zoningCivisStripGo.GetComponent<RectTransform>());
             _mod.Log("[CivisMetropolis] Civis zone strip installed directly inside native zoningParent ("
                 + MilitaryParcels.Length + " buttons; revealed with native Zoning/Lot tool).");
         }
@@ -771,20 +847,53 @@ namespace Civis.Metropolis.Mod
             TextMeshProUGUI tmp = buttonGo.GetComponentInChildren<TextMeshProUGUI>(true);
             if (tmp == null)
             {
-                GameObject txtGo = new GameObject("Label", typeof(RectTransform), typeof(TextMeshProUGUI));
+                GameObject txtGo = new GameObject("Label", typeof(RectTransform), typeof(Image), typeof(TextMeshProUGUI));
                 txtGo.transform.SetParent(buttonGo.transform, false);
                 RectTransform trt = txtGo.GetComponent<RectTransform>();
                 trt.anchorMin = Vector2.zero;
                 trt.anchorMax = Vector2.one;
                 trt.offsetMin = Vector2.zero;
                 trt.offsetMax = Vector2.zero;
+                Image plate = txtGo.GetComponent<Image>();
+                plate.color = CivisPlateColor;
+                plate.raycastTarget = false;
                 tmp = txtGo.GetComponent<TextMeshProUGUI>();
             }
+            else
+            {
+                tmp.gameObject.SetActive(true);
+                Image existingPlate = tmp.GetComponent<Image>();
+                if (existingPlate != null)
+                {
+                    existingPlate.color = CivisPlateColor;
+                    existingPlate.raycastTarget = false;
+                }
+            }
+            tmp.font = ResolveCrispLabelFont(tmp.font);
             tmp.text = label;
             tmp.fontSize = NativeFontSizePx;
             tmp.alignment = TextAlignmentOptions.Center;
-            tmp.color = Color.white;
+            tmp.color = CivisTextColor;
+            tmp.enableAutoSizing = false;
+            tmp.raycastTarget = false;
             tmp.enabled = true;
+        }
+
+        private static TMP_FontAsset ResolveCrispLabelFont(TMP_FontAsset fallback)
+        {
+            try
+            {
+                if (LotDesigner._ != null && LotDesigner._.maxFloorText != null
+                    && LotDesigner._.maxFloorText.font != null)
+                {
+                    return LotDesigner._.maxFloorText.font;
+                }
+            }
+            catch
+            {
+                // Fail-soft: keep the inherited native font.
+            }
+            return fallback;
         }
 
         /// <summary>
@@ -825,7 +934,7 @@ namespace Civis.Metropolis.Mod
             }
         }
 
-        private static void RegisterInToolsSpriteGroup(Button civisBtn, Sprite iconSprite, string buttonId)
+        private static void RegisterInToolsSpriteGroup(Button civisBtn, Image buttonImage, string buttonId)
         {
             ButtonSpriteGroup group = ToolManager._.toolsSpriteGroup;
             if (group == null || group.buttons == null)
@@ -833,11 +942,32 @@ namespace Civis.Metropolis.Mod
                 return;
             }
 
+            // Never register null sprites: ButtonSpriteGroup.SelectButton/DeselectAll assigns
+            // them straight onto the button Image, which blanks the button to white.
+            Sprite plateSprite = buttonImage != null ? buttonImage.sprite : null;
+            if (plateSprite == null)
+            {
+                for (int i = 0; i < group.buttons.Length; i++)
+                {
+                    Image nativeImg = group.buttons[i].button != null
+                        ? group.buttons[i].button.GetComponent<Image>()
+                        : null;
+                    if (nativeImg != null && nativeImg.sprite != null)
+                    {
+                        plateSprite = nativeImg.sprite;
+                        if (buttonImage != null) buttonImage.sprite = plateSprite;
+                        break;
+                    }
+                }
+            }
+
             for (int i = 0; i < group.buttons.Length; i++)
             {
                 if (string.Equals(group.buttons[i].buttonID, buttonId, StringComparison.Ordinal))
                 {
                     group.buttons[i].button = civisBtn;
+                    group.buttons[i].activeSprite = plateSprite;
+                    group.buttons[i].inactiveSprite = plateSprite;
                     return;
                 }
             }
@@ -848,8 +978,8 @@ namespace Civis.Metropolis.Mod
             {
                 buttonID = buttonId,
                 button = civisBtn,
-                activeSprite = iconSprite,
-                inactiveSprite = iconSprite
+                activeSprite = plateSprite,
+                inactiveSprite = plateSprite
             };
             group.buttons = resized;
         }
@@ -962,6 +1092,7 @@ namespace Civis.Metropolis.Mod
 
             SelectTab(0);
             _civisSubBarGo.SetActive(false);
+            LayoutRebuilder.ForceRebuildLayoutImmediate(_civisSubBarGo.GetComponent<RectTransform>());
         }
 
         private static GameObject AddLayoutRow(Transform parent, string name, float height)
@@ -1005,22 +1136,54 @@ namespace Civis.Metropolis.Mod
             btn.onClick.RemoveAllListeners();
             btn.onClick.AddListener(() => onClick?.Invoke());
 
+            ClearClonedChildImages(go);
+            Image plate = go.GetComponent<Image>();
+            if (plate == null)
+            {
+                plate = go.AddComponent<Image>();
+            }
+            plate.color = CivisPlateColor;
+            plate.raycastTarget = true;
+            btn.transition = Selectable.Transition.ColorTint;
+            ColorBlock colors = btn.colors;
+            colors.normalColor = Color.white;
+            colors.highlightedColor = new Color(1.22f, 1.16f, 0.92f, 1f);
+            colors.pressedColor = new Color(0.75f, 0.80f, 0.90f, 1f);
+            colors.selectedColor = Color.white;
+            btn.colors = colors;
+
             TextMeshProUGUI tmp = go.GetComponentInChildren<TextMeshProUGUI>(true);
             if (tmp == null)
             {
-                var txtGo = new GameObject("Label", typeof(RectTransform), typeof(TextMeshProUGUI));
+                var txtGo = new GameObject("Label", typeof(RectTransform), typeof(Image), typeof(TextMeshProUGUI));
                 txtGo.transform.SetParent(go.transform, false);
                 RectTransform trt = txtGo.GetComponent<RectTransform>();
                 trt.anchorMin = Vector2.zero;
                 trt.anchorMax = Vector2.one;
                 trt.offsetMin = Vector2.zero;
                 trt.offsetMax = Vector2.zero;
+                Image labelPlate = txtGo.GetComponent<Image>();
+                labelPlate.color = CivisPlateColor;
+                labelPlate.raycastTarget = false;
                 tmp = txtGo.GetComponent<TextMeshProUGUI>();
             }
+            else
+            {
+                tmp.gameObject.SetActive(true);
+                Image existingPlate = tmp.GetComponent<Image>();
+                if (existingPlate != null)
+                {
+                    existingPlate.color = CivisPlateColor;
+                    existingPlate.raycastTarget = false;
+                }
+            }
+            tmp.font = ResolveCrispLabelFont(tmp.font);
             tmp.text = label;
             tmp.fontSize = CloneFontSizePx;
             tmp.alignment = TextAlignmentOptions.Center;
-            // Keep the native TMP_FontAsset inherited from the cloned button.
+            tmp.color = CivisTextColor;
+            tmp.enableAutoSizing = false;
+            tmp.raycastTarget = false;
             return go;
         }
 

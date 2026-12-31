@@ -16,9 +16,35 @@ namespace Civis.Metropolis.Mod
     [Serializable]
     public sealed class CivisModSettings
     {
+        // SGModSettings uses JsonUtility: all fields must have safe defaults so older
+        // settings.json files load without losing new gameplay knobs.
         public bool diagnosticLogging = true;
         public bool defaultOverlayVisible = true;
         public int defaultTerritoryEnforcement = (int)TerritoryEnforcementMode.StrictBlock;
+        public bool aiAutonomyEnabled = true;
+        public int aiDifficultyTier = (int)AiDifficultyTier.Tactical;
+        public int warfareAggressionPct = 100;
+        public int aiExpansionCadenceDays = 2;
+        public int startingTreasuryThousands = 1000;
+        public int startingMunitionsAndSteel = 1000;
+        public int maxActivePatrols = 120;
+
+        public void ClampToValidRange()
+        {
+            if (!Enum.IsDefined(typeof(TerritoryEnforcementMode), defaultTerritoryEnforcement))
+            {
+                defaultTerritoryEnforcement = (int)TerritoryEnforcementMode.StrictBlock;
+            }
+            if (!Enum.IsDefined(typeof(AiDifficultyTier), aiDifficultyTier)) aiDifficultyTier = (int)AiDifficultyTier.Tactical;
+            warfareAggressionPct = Mathf.Clamp(warfareAggressionPct, 25, 200);
+            aiExpansionCadenceDays = Mathf.Clamp(aiExpansionCadenceDays, 1, 14);
+            startingTreasuryThousands = Mathf.Clamp(startingTreasuryThousands, 100, 5000);
+            startingMunitionsAndSteel = Mathf.Clamp(startingMunitionsAndSteel, 100, 5000);
+            maxActivePatrols = Mathf.Clamp(maxActivePatrols, 20, 250);
+        }
+
+        public long StartingTreasuryMinor => (long)startingTreasuryThousands * 100000L;
+        public int StartingMaterialUnits => Mathf.Max(10, startingMunitionsAndSteel / 20);
     }
 
     /// <summary>
@@ -27,7 +53,21 @@ namespace Civis.Metropolis.Mod
     /// </summary>
     public sealed class CivisMetropolisMod : SGCodeMod
     {
-        public const string ModVersion = "0.8.0";
+        public const string ModVersion = "0.8.1";
+        // v0.8.1 settings knobs (applied to fresh worlds via OnCityReady).
+        public int EffectiveAiExpansionCadenceDays => _settings != null ? _settings.aiExpansionCadenceDays : 2;
+        public int EffectiveMaxActivePatrols => _settings != null ? _settings.maxActivePatrols : 120;
+        public int EffectiveStartingMaterialUnits => _settings != null ? _settings.StartingMaterialUnits : 50;
+        public CivisModSettings Settings => _settings;
+
+        public void ApplyDifficultySetting()
+        {
+            if (Controller == null || !Controller.IsInitialized) return;
+            var next = Controller.SandboxSettings.Clone();
+            next.DifficultyTier = (AiDifficultyTier)_settings.aiDifficultyTier;
+            Controller.ApplySandboxSettings(next);
+            FullWarfareBridge?.EvaluateDelegationNow();
+        }
         private const string TraitsSidecarFileName = "civis-traits.dat";
         private const string LogPrefix = "[CivisMetropolis] ";
 
@@ -74,6 +114,8 @@ namespace Civis.Metropolis.Mod
         {
             Instance = this;
             _settings = SGModSettings.Load<CivisModSettings>(this) ?? new CivisModSettings();
+            _settings.ClampToValidRange();
+            SGModSettings.Save(this, _settings);
 
             string commitSha = GetAssemblyMetadata("CivisModCommitSha", "dev-local");
             _selfCheckReport = CoreSelfCheck.RunAll();
@@ -285,6 +327,10 @@ namespace Civis.Metropolis.Mod
 
                 var initialSettings = new GodSandboxSettings
                 {
+                    AiAutonomyEnabled = _settings.aiAutonomyEnabled,
+                    AggressionLevel = Mathf.Clamp((_settings.warfareAggressionPct * 25) / 100, 0, 100),
+                    DifficultyTier = (AiDifficultyTier)_settings.aiDifficultyTier,
+                    AiExpansionCadenceDays = _settings.aiExpansionCadenceDays,
                     OverlayVisible = _settings != null ? _settings.defaultOverlayVisible : true,
                     TerritoryEnforcement = defaultEnforcement,
                     MapMode = (_settings != null && !_settings.defaultOverlayVisible) ? CivisMapMode.Off : CivisMapMode.Political
@@ -293,6 +339,30 @@ namespace Civis.Metropolis.Mod
                 string runNonce = Guid.NewGuid().ToString("N");
                 ulong seed = DeriveSeedFromCityId(cityId + "|" + runNonce);
                 Controller.InitializeNewWorld(_liveBounds, _activePack, seed, cityId, initialSettings);
+
+                // Apply starting treasury to the player, neighbors and double-entry economy
+                // accounts on fresh worlds. All downstream AI expansion reads these balances.
+                long startingTreasury = _settings.StartingTreasuryMinor;
+                if (startingTreasury > 0L)
+                {
+                    foreach (PolityState polity in Controller.World.Polities.Values)
+                    {
+                        long delta = startingTreasury - polity.TreasuryMinor;
+                        if (delta != 0L)
+                        {
+                            string ownerKey = "polity:" + polity.PolityId.ToString(CultureInfo.InvariantCulture);
+                            if (delta > 0L)
+                            {
+                                Controller.World.Ledger.Post(ownerKey, "cash", "revenue", delta, "settings:initial_treasury", Controller.World.CurrentTick);
+                            }
+                            else
+                            {
+                                Controller.World.Ledger.Post(ownerKey, "expense", "cash", -delta, "settings:initial_treasury", Controller.World.CurrentTick);
+                            }
+                            polity.TreasuryMinor = Controller.World.Ledger.Balance(ownerKey, "cash");
+                        }
+                    }
+                }
 
                 // Auto-claim every tile containing existing player lots, roads, and props
                 // so pre-existing saves (e.g. Praxis_CivisTest) start 100% inside Player borders!
@@ -534,6 +604,68 @@ namespace Civis.Metropolis.Mod
             ui.AddText("Live Map Bounds: " + boundsSummary);
 
             ui.AddHeader("Territory Build Gating & Living World");
+            ui.AddHeader("Gameplay & AI Settings (saved to settings.json)");
+            ui.AddToggle("AI Autonomy (neighboring polities expand & fight)", _settings.aiAutonomyEnabled, enabled =>
+            {
+                _settings.aiAutonomyEnabled = enabled;
+                SGModSettings.Save(this, _settings);
+                if (Controller != null && Controller.IsInitialized)
+                {
+                    var next = Controller.SandboxSettings.Clone();
+                    next.AiAutonomyEnabled = enabled;
+                    Controller.ApplySandboxSettings(next);
+                }
+                SGModAPI.Notify("AI autonomy " + (enabled ? "enabled" : "disabled") + ".", 3f);
+            });
+            ui.AddDropdown("AI Difficulty Tier",
+                new List<string> { "Standard", "Tactical", "GrandCommander" },
+                _settings.aiDifficultyTier,
+                idx =>
+                {
+                    _settings.aiDifficultyTier = Mathf.Clamp(idx, 0, 2);
+                    SGModSettings.Save(this, _settings);
+                    ApplyDifficultySetting();
+                });
+            ui.AddSlider("Warfare Aggression", 25f, 200f, _settings.warfareAggressionPct, value =>
+            {
+                _settings.warfareAggressionPct = Mathf.RoundToInt(Mathf.Clamp(value, 25f, 200f));
+                SGModSettings.Save(this, _settings);
+                if (Controller != null && Controller.IsInitialized)
+                {
+                    var next = Controller.SandboxSettings.Clone();
+                    next.AggressionLevel = Mathf.Clamp((_settings.warfareAggressionPct * 25) / 100, 0, 100);
+                    Controller.ApplySandboxSettings(next);
+                }
+            }, wholeNumbers: true);
+            ui.AddSlider("AI Expansion Cadence (days)", 1f, 14f, _settings.aiExpansionCadenceDays, value =>
+            {
+                _settings.aiExpansionCadenceDays = Mathf.RoundToInt(Mathf.Clamp(value, 1f, 14f));
+                SGModSettings.Save(this, _settings);
+                if (Controller != null && Controller.IsInitialized)
+                {
+                    var next = Controller.SandboxSettings.Clone();
+                    next.AiExpansionCadenceDays = _settings.aiExpansionCadenceDays;
+                    Controller.ApplySandboxSettings(next);
+                }
+                SGModAPI.Notify("AI expansion cadence: " + _settings.aiExpansionCadenceDays + " days.", 3f);
+            }, wholeNumbers: true);
+            ui.AddSlider("Starting Treasury (thousands)", 100f, 5000f, _settings.startingTreasuryThousands, value =>
+            {
+                _settings.startingTreasuryThousands = Mathf.RoundToInt(Mathf.Clamp(value, 100f, 5000f));
+                SGModSettings.Save(this, _settings);
+            }, wholeNumbers: true);
+            ui.AddSlider("Starting Munitions & Steel", 100f, 5000f, _settings.startingMunitionsAndSteel, value =>
+            {
+                _settings.startingMunitionsAndSteel = Mathf.RoundToInt(Mathf.Clamp(value, 100f, 5000f));
+                SGModSettings.Save(this, _settings);
+            }, wholeNumbers: true);
+            ui.AddSlider("Max Active Patrols", 20f, 250f, _settings.maxActivePatrols, value =>
+            {
+                _settings.maxActivePatrols = Mathf.RoundToInt(Mathf.Clamp(value, 20f, 250f));
+                SGModSettings.Save(this, _settings);
+            }, wholeNumbers: true);
+            ui.AddText("Starting treasury / stock / patrol caps apply on the next fresh city; cadence, aggression, autonomy and difficulty apply immediately.");
+
             if (Controller != null && Controller.IsInitialized)
             {
                 int activeUnits = Controller.World.Units.Count;

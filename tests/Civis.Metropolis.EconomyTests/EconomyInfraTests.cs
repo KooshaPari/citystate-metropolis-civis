@@ -24,6 +24,42 @@ namespace Civis.Metropolis.EconomyTests
             run("Labor_CommutingPenaltyAndForeignGuestWorkerWartimeRecall", () => TestCommutingAndGuestWorkerRecall(repoRoot));
             run("CausalShortageTracer_MultiHopCongestionDepotDeficitAndGuestWorkerRecall", () => TestCausalShortageTracerMultiHop(repoRoot));
             run("CausalShortageTracer_SeveredRoadAndInterdictedConvoyAndHealthySite", () => TestCausalShortageTracerSeveranceInterdictionHealthy(repoRoot));
+            run("Munitions_RegistryResourceIds_MatchInventoryCoreIds", TestMunitionsResourceIdsMatchInventory);
+        }
+
+        private static void TestMunitionsResourceIdsMatchInventory()
+        {
+            // Regression for v0.8.0: TandemFullWarfareBridge passed "munitions" to
+            // CivisStore.AddLot/Consume while the core registry only knows "small_arms_ammo",
+            // throwing "unknown resource munitions" and halting all AI unit production.
+            string steelId = MaterialGoodRegistry.ToCoreResourceId(MaterialGood.SteelParts);
+            string fuelId = MaterialGoodRegistry.ToCoreResourceId(MaterialGood.Fuel);
+            string munitionsId = MaterialGoodRegistry.ToCoreResourceId(MaterialGood.Munitions);
+            Assert(steelId == "construction_materials", "SteelParts must map to construction_materials, got " + steelId);
+            Assert(fuelId == "fuel", "Fuel must map to fuel, got " + fuelId);
+            Assert(munitionsId == "small_arms_ammo", "Munitions must map to small_arms_ammo, got " + munitionsId);
+
+            var store = new CivisStore(CivisGoodsCatalog.CreateDefault());
+            store.AddLot("polity:1", "site:100", 100u, steelId, 10, 1000L, 1u);
+            store.AddLot("polity:1", "site:100", 100u, fuelId, 10, 1000L, 1u);
+            store.AddLot("polity:1", "site:100", 100u, munitionsId, 10, 1000L, 1u);
+            Assert(store.Available(steelId, "polity:1", "site:100") == 10, "SteelParts lot must be consumable.");
+            Assert(store.Available(fuelId, "polity:1", "site:100") == 10, "Fuel lot must be consumable.");
+            Assert(store.Available(munitionsId, "polity:1", "site:100") == 10, "Munitions lot must be consumable.");
+
+            bool threwUnknown = false;
+            try
+            {
+                store.Consume("munitions", 1, "polity:1", "site:100");
+            }
+            catch (Exception)
+            {
+                threwUnknown = true;
+            }
+
+            Assert(threwUnknown, "Legacy 'munitions' ID must not be a valid CivisStore resource.");
+            Assert(store.Consume(munitionsId, 4, "polity:1", "site:100").CostMinor > 0L,
+                "Registered small_arms_ammo ID must be consumable without throwing.");
         }
 
         private static void TestZeroUnityAndZeroFloat()
