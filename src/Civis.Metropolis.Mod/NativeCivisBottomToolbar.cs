@@ -646,10 +646,11 @@ namespace Civis.Metropolis.Mod
             {
                 btn.transition = Selectable.Transition.ColorTint;
                 ColorBlock colors = btn.colors;
-                colors.normalColor = Color.white;
-                colors.highlightedColor = new Color(1.22f, 1.16f, 0.92f, 1f);
-                colors.pressedColor = new Color(0.75f, 0.80f, 0.90f, 1f);
-                colors.selectedColor = Color.white;
+                colors.normalColor = CivisPlateColor;
+                colors.highlightedColor = new Color(0.22f, 0.29f, 0.40f, 0.98f);
+                colors.pressedColor = new Color(0.10f, 0.14f, 0.20f, 1f);
+                colors.selectedColor = new Color(0.24f, 0.34f, 0.48f, 1f);
+                colors.disabledColor = new Color(0.12f, 0.14f, 0.18f, 0.6f);
                 btn.colors = colors;
             }
 
@@ -864,6 +865,14 @@ namespace Civis.Metropolis.Mod
                 {
                     existingPlate.color = CivisPlateColor;
                     existingPlate.raycastTarget = false;
+                    GameObject separatedLabel = new GameObject("Label", typeof(RectTransform));
+                    separatedLabel.transform.SetParent(tmp.transform.parent, false);
+                    RectTransform separatedRect = separatedLabel.GetComponent<RectTransform>();
+                    separatedRect.anchorMin = Vector2.zero;
+                    separatedRect.anchorMax = Vector2.one;
+                    separatedRect.offsetMin = Vector2.zero;
+                    separatedRect.offsetMax = Vector2.zero;
+                    tmp.transform.SetParent(separatedLabel.transform, false);
                 }
             }
             tmp.font = ResolveCrispLabelFont(tmp.font);
@@ -945,18 +954,7 @@ namespace Civis.Metropolis.Mod
             Sprite plateSprite = buttonImage != null ? buttonImage.sprite : null;
             if (plateSprite == null)
             {
-                for (int i = 0; i < group.buttons.Length; i++)
-                {
-                    Image nativeImg = group.buttons[i].button != null
-                        ? group.buttons[i].button.GetComponent<Image>()
-                        : null;
-                    if (nativeImg != null && nativeImg.sprite != null)
-                    {
-                        plateSprite = nativeImg.sprite;
-                        if (buttonImage != null) buttonImage.sprite = plateSprite;
-                        break;
-                    }
-                }
+                return;
             }
 
             for (int i = 0; i < group.buttons.Length; i++)
@@ -1144,10 +1142,11 @@ namespace Civis.Metropolis.Mod
             plate.raycastTarget = true;
             btn.transition = Selectable.Transition.ColorTint;
             ColorBlock colors = btn.colors;
-            colors.normalColor = Color.white;
-            colors.highlightedColor = new Color(1.22f, 1.16f, 0.92f, 1f);
-            colors.pressedColor = new Color(0.75f, 0.80f, 0.90f, 1f);
-            colors.selectedColor = Color.white;
+            colors.normalColor = CivisPlateColor;
+            colors.highlightedColor = new Color(0.22f, 0.29f, 0.40f, 0.98f);
+            colors.pressedColor = new Color(0.10f, 0.14f, 0.20f, 1f);
+            colors.selectedColor = new Color(0.24f, 0.34f, 0.48f, 1f);
+            colors.disabledColor = new Color(0.12f, 0.14f, 0.18f, 0.6f);
             btn.colors = colors;
 
             TextMeshProUGUI tmp = go.GetComponentInChildren<TextMeshProUGUI>(true);
@@ -1170,6 +1169,14 @@ namespace Civis.Metropolis.Mod
                 {
                     existingPlate.color = CivisPlateColor;
                     existingPlate.raycastTarget = false;
+                    GameObject separatedLabel = new GameObject("Label", typeof(RectTransform));
+                    separatedLabel.transform.SetParent(tmp.transform.parent, false);
+                    RectTransform separatedRect = separatedLabel.GetComponent<RectTransform>();
+                    separatedRect.anchorMin = Vector2.zero;
+                    separatedRect.anchorMax = Vector2.one;
+                    separatedRect.offsetMin = Vector2.zero;
+                    separatedRect.offsetMax = Vector2.zero;
+                    tmp.transform.SetParent(separatedLabel.transform, false);
                 }
             }
             tmp.font = ResolveCrispLabelFont(tmp.font);

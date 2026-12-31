@@ -347,20 +347,9 @@ namespace Civis.Metropolis.Mod
                 {
                     foreach (PolityState polity in Controller.World.Polities.Values)
                     {
-                        long delta = startingTreasury - polity.TreasuryMinor;
-                        if (delta != 0L)
-                        {
-                            string ownerKey = "polity:" + polity.PolityId.ToString(CultureInfo.InvariantCulture);
-                            if (delta > 0L)
-                            {
-                                Controller.World.Ledger.Post(ownerKey, "cash", "revenue", delta, "settings:initial_treasury", Controller.World.CurrentTick);
-                            }
-                            else
-                            {
-                                Controller.World.Ledger.Post(ownerKey, "expense", "cash", -delta, "settings:initial_treasury", Controller.World.CurrentTick);
-                            }
-                            polity.TreasuryMinor = Controller.World.Ledger.Balance(ownerKey, "cash");
-                        }
+                        string ownerKey = "polity:" + polity.PolityId.ToString(CultureInfo.InvariantCulture);
+                        Controller.World.Ledger.Post(ownerKey, "cash", "revenue", startingTreasury, "settings:initial_treasury", Controller.World.CurrentTick);
+                        polity.TreasuryMinor = Controller.World.Ledger.Balance(ownerKey, "cash");
                     }
                 }
 
