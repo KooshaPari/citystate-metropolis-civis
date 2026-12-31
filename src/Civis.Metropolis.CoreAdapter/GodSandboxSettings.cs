@@ -53,6 +53,18 @@ namespace Civis.Metropolis.CoreAdapter
 
         public AiDifficultyTier DifficultyTier { get; set; } = AiDifficultyTier.Standard;
 
+        /// <summary>
+        /// Configurable AI expansion cadence in days (1..14, 0 = personality default).
+        /// Pure integer knob persisted by settings.json; never gates on Unity state.
+        /// </summary>
+        public int AiExpansionCadenceDays
+        {
+            get { return _aiExpansionCadenceDays; }
+            set { _aiExpansionCadenceDays = ContractMath.Clamp(value, 0, 14); }
+        }
+
+        private int _aiExpansionCadenceDays;
+
         public GodSandboxSettings Clone()
         {
             return new GodSandboxSettings
@@ -64,7 +76,8 @@ namespace Civis.Metropolis.CoreAdapter
                 TerritoryEnforcement = TerritoryEnforcement,
                 MapMode = MapMode,
                 Delegation = Delegation,
-                DifficultyTier = DifficultyTier
+                DifficultyTier = DifficultyTier,
+                AiExpansionCadenceDays = AiExpansionCadenceDays
             };
         }
 
@@ -82,7 +95,8 @@ namespace Civis.Metropolis.CoreAdapter
                 && TerritoryEnforcement == other.TerritoryEnforcement
                 && MapMode == other.MapMode
                 && Delegation == other.Delegation
-                && DifficultyTier == other.DifficultyTier;
+                && DifficultyTier == other.DifficultyTier
+                && AiExpansionCadenceDays == other.AiExpansionCadenceDays;
         }
     }
 }

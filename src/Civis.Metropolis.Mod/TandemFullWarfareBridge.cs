@@ -47,8 +47,6 @@ namespace Civis.Metropolis.Mod
         private readonly Dictionary<string, int> _productionRoutes = new Dictionary<string, int>(StringComparer.Ordinal);
         // [0]=moneyMinor, [1]=steelParts, [2]=fuel, [3]=munitions last credited from the economy.
         private readonly Dictionary<string, long[]> _stockCreditBaseline = new Dictionary<string, long[]>(StringComparer.Ordinal);
-        // [ownerKey|resourceId] -> cumulative units credited into world.Inventory by production replenishment.
-        private readonly Dictionary<string, long> _inventoryReplenishWatermark = new Dictionary<string, long>(StringComparer.Ordinal);
 
         private readonly string _playerPolityKey;
 
@@ -148,7 +146,6 @@ namespace Civis.Metropolis.Mod
             _tollBaseline.Clear();
             _productionRoutes.Clear();
             _stockCreditBaseline.Clear();
-            _inventoryReplenishWatermark.Clear();
             _controlAuthority.ExpireLeases(controller.World.CurrentTick);
             TotalProducedBatches = 0;
             TotalProducedUnitsSpawned = 0;
@@ -834,15 +831,10 @@ namespace Civis.Metropolis.Mod
             int fundedMunitions = Math.Min(munitions, Math.Max(0, industrialSites * UnitSpamProductionEngine.DailyMunitionsPerIndustrialSite
                 + supplySites * UnitSpamProductionEngine.DailyMunitionsPerSupplySite));
 
-            // M6 fix: ReconcileProductionCosts debits "construction_materials", "fuel" and
-            // "munitions" from world.Inventory, whereas SeedInitialStock credits the core IDs
-            // ("construction_materials" for SteelParts, "fuel" for Fuel, "small_arms_ammo"
-            // for Munitions). Mirror the funded production increase into those exact inventory
-            // resource IDs once per credit delta so multirole_strike_jet and all 34 arsenal
-            // units reconcile with 0 short-stock skips.
-            CreditProductionInventory(polityId, "construction_materials", fundedSteel, steel);
-            CreditProductionInventory(polityId, "fuel", fundedFuel, fuelValue);
-            CreditProductionInventory(polityId, "munitions", fundedMunitions, munitions);
+            // ReadEconomySnapshot and ReconcileProductionCosts both operate on the exact
+            // core resource IDs credited by SeedInitialStock. Do NOT credit those same
+            // inventory lots back into world.Inventory here: that created a circular
+            // self-feedback loop where replenishment inflated its own funding snapshot.
 
             if (fundedSteel <= 0 && fundedFuel <= 0 && fundedMunitions <= 0)
             {
@@ -874,68 +866,6 @@ namespace Civis.Metropolis.Mod
                 baseline[2] += stock.Fuel - beforeFuel;
                 baseline[3] += stock.Munitions - beforeMunitions;
             }
-        }
-
-        /// <summary>
-        /// Credits ledger-backed starter/production replenishment into the exact core inventory
-        /// resource ID consumed by the production cost reconciler. Each increment is tracked by
-        /// a monotonic per-(polity,resource) watermark so repeated ticks never double-credit.
-        /// </summary>
-        private void CreditProductionInventory(uint polityId, string resourceId, int requested, int availableInEconomy)
-        {
-            if (requested <= 0 || availableInEconomy <= 0
-                || _controller == null || _controller.World == null || _controller.World.Inventory == null
-                || _controller.World.Ledger == null)
-            {
-                return;
-            }
-
-            string ownerKey = "polity:" + polityId.ToString(CultureInfo.InvariantCulture);
-            uint hqSiteId = 0u;
-            if (_controller.World.Polities.TryGetValue(polityId, out PolityState polity))
-            {
-                hqSiteId = polity.HqSiteId;
-            }
-            if (hqSiteId == 0u || !_controller.World.Sites.ContainsKey(hqSiteId))
-            {
-                return;
-            }
-
-            string watermarkKey = ownerKey + "|" + resourceId;
-            long creditedSoFar;
-            if (!_inventoryReplenishWatermark.TryGetValue(watermarkKey, out creditedSoFar))
-            {
-                creditedSoFar = 0L;
-            }
-
-            long maxCredit = Math.Max(0L, (long)availableInEconomy - creditedSoFar);
-            int credit = (int)Math.Min((long)requested, maxCredit);
-            if (credit <= 0)
-            {
-                return;
-            }
-
-            string siteKey = "site:" + hqSiteId.ToString(CultureInfo.InvariantCulture);
-            long unitCost = 0L;
-            if (_econBridge != null && _econBridge.Engine != null)
-            {
-                MaterialGood good;
-                if (MaterialGoodRegistry.TryFromCoreResourceId(resourceId, out good))
-                {
-                    unitCost = MaterialGoodRegistry.GetSpec(good).BasePriceMinor;
-                }
-            }
-
-            long totalBookValue = checked((long)credit * unitCost);
-            _controller.World.Inventory.AddLot(ownerKey, siteKey, hqSiteId, resourceId,
-                credit, unitCost, _controller.World.CurrentTick);
-            if (totalBookValue > 0L)
-            {
-                _controller.World.Ledger.Post(ownerKey, "inventory", "opening_equity",
-                    totalBookValue, "m6_production_replenish:" + resourceId, _controller.World.CurrentTick);
-            }
-
-            _inventoryReplenishWatermark[watermarkKey] = creditedSoFar + credit;
         }
 
         /// <summary>
@@ -1051,8 +981,17 @@ namespace Civis.Metropolis.Mod
                 return;
             }
 
+            int patrolBudget = _mod.Settings != null
+                ? Mathf.Clamp(_mod.Settings.maxActivePatrols, 20, LivingPatrolEngine.MaxAmbientPatrols)
+                : 120;
+
             for (int i = 0; i < batches.Count; i++)
             {
+                if (_patrols.ActiveCount >= patrolBudget)
+                {
+                    break;
+                }
+
                 ProducedBatchEvent batch = batches[i];
                 TotalProducedBatches++;
 
@@ -1080,6 +1019,11 @@ namespace Civis.Metropolis.Mod
                 int spawned = 0;
                 for (int n = 0; n < Math.Max(0, batch.QuantityProduced); n++)
                 {
+                    if (_patrols.ActiveCount >= patrolBudget)
+                    {
+                        break;
+                    }
+
                     try
                     {
                         _patrols.SpawnPatrol(polityId, kind, routeId, PatrolOperationalMode.Peace);
@@ -1150,11 +1094,11 @@ namespace Civis.Metropolis.Mod
                         "arsenal_production_cash:" + unit.Id, batch.Day);
                 }
 
-                PostStoreConsumption("construction_materials", checked(unit.SteelCost * spawned),
+                PostStoreConsumption(MaterialGoodRegistry.ToCoreResourceId(MaterialGood.SteelParts), checked(unit.SteelCost * spawned),
                     ownerKey, siteKey, batch, unit.Id);
-                PostStoreConsumption("fuel", checked(unit.FuelCost * spawned),
+                PostStoreConsumption(MaterialGoodRegistry.ToCoreResourceId(MaterialGood.Fuel), checked(unit.FuelCost * spawned),
                     ownerKey, siteKey, batch, unit.Id);
-                PostStoreConsumption("munitions", checked(unit.MunitionsCost * spawned),
+                PostStoreConsumption(MaterialGoodRegistry.ToCoreResourceId(MaterialGood.Munitions), checked(unit.MunitionsCost * spawned),
                     ownerKey, siteKey, batch, unit.Id);
                 polity.TreasuryMinor = _controller.World.Ledger.Balance(ownerKey, "cash");
             }
@@ -1370,16 +1314,31 @@ namespace Civis.Metropolis.Mod
                     continue;
                 }
 
+                int patrolBudget = _mod.Settings != null
+                    ? Mathf.Clamp(_mod.Settings.maxActivePatrols, 20, LivingPatrolEngine.MaxAmbientPatrols)
+                    : 120;
+                if (_patrols.ActiveCount >= patrolBudget)
+                {
+                    break;
+                }
+
                 long hqX = GetPolityHqX(controller, polityId);
                 long hqZ = GetPolityHqZ(controller, polityId);
 
                 TryGroundRoute(polityId, PatrolEntityKind.InfantryFireteam, hqX, hqZ, 6L);
+                if (_patrols.ActiveCount >= patrolBudget) continue;
                 TryGroundRoute(polityId, PatrolEntityKind.Mrap, hqX + CmPerTile, hqZ, 8L);
+                if (_patrols.ActiveCount >= patrolBudget) continue;
                 TryGroundRoute(polityId, PatrolEntityKind.Ifv, hqX, hqZ + CmPerTile, 8L);
+                if (_patrols.ActiveCount >= patrolBudget) continue;
                 TryGroundRoute(polityId, PatrolEntityKind.SupplyTruck, hqX + CmPerTile, hqZ + CmPerTile, 10L);
+                if (_patrols.ActiveCount >= patrolBudget) continue;
                 TryAirOrbit(polityId, PatrolEntityKind.AttackHelicopter, hqX, hqZ, 24000L);
+                if (_patrols.ActiveCount >= patrolBudget) continue;
                 TryAirOrbit(polityId, PatrolEntityKind.ReconUav, hqX, hqZ, 36000L);
+                if (_patrols.ActiveCount >= patrolBudget) continue;
                 TryAirOrbit(polityId, PatrolEntityKind.CapFighter, hqX, hqZ, 48000L);
+                if (_patrols.ActiveCount >= patrolBudget) continue;
                 TryNavalPatrol(polityId, hqX, hqZ);
             }
         }
@@ -1564,6 +1523,11 @@ namespace Civis.Metropolis.Mod
         }
 
         private void EvaluateDelegation()
+        {
+            EvaluateDelegationNow();
+        }
+
+        public void EvaluateDelegationNow()
         {
             if (_controller == null || _controller.World == null || _controller.World.Polities == null
                 || _controller.SandboxSettings == null || !_controller.SandboxSettings.AiAutonomyEnabled)

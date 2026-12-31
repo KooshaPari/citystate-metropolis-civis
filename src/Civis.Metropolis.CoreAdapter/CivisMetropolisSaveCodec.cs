@@ -276,7 +276,8 @@ namespace Civis.Metropolis.CoreAdapter
                 if (tandem != null
                     && ((tandem.Facilities != null && tandem.Facilities.Count > 0)
                         || (tandem.PolityTechTiers != null && tandem.PolityTechTiers.Count > 0)
-                        || (tandem.PolityWcon != null && tandem.PolityWcon.Count > 0)))
+                        || (tandem.PolityWcon != null && tandem.PolityWcon.Count > 0)
+                        || sandbox.AiExpansionCadenceDays != 0))
                 {
                     header.WriteBlock("tandem_state", ts =>
                     {
@@ -325,6 +326,10 @@ namespace Civis.Metropolis.CoreAdapter
                                 wb.WriteInt32("wcon", tandem.PolityWcon[pid]);
                             });
                         }
+
+                        // v0.8.1: stored in tandem_state because god_sandbox is validated
+                        // against the pinned Wsii.Civis.Core strict known-key set.
+                        ts.WriteInt32("ai_expansion_cadence_days", sandbox.AiExpansionCadenceDays);
                     });
                 }
 
@@ -936,6 +941,11 @@ namespace Civis.Metropolis.CoreAdapter
                                     restoredTandem.PolityWcon[pid] = wb.GetInt32("wcon", 0);
                                 }
                             }
+                        }
+
+                        if (ts.Contains("ai_expansion_cadence_days"))
+                        {
+                            sandbox.AiExpansionCadenceDays = ts.GetInt32("ai_expansion_cadence_days", 0);
                         }
                     }
 
@@ -1755,4 +1765,3 @@ namespace Civis.Metropolis.CoreAdapter
         }
     }
 }
-

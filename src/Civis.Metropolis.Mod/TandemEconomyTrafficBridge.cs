@@ -95,7 +95,10 @@ namespace Civis.Metropolis.Mod
 
                 if (polity.HqSiteId != 0u && controller.World.Sites.ContainsKey(polity.HqSiteId))
                 {
-                    SeedStarterStocksIfEmpty(polity.PolityId, polity.HqSiteId);
+                    bool isFreshWorld = persisted == null
+                        || persisted.Facilities == null
+                        || persisted.Facilities.Count == 0;
+                    SeedStarterStocksIfEmpty(polity.PolityId, polity.HqSiteId, isFreshWorld);
                 }
             }
 
@@ -575,7 +578,7 @@ namespace Civis.Metropolis.Mod
             }
         }
 
-        private void SeedStarterStocksIfEmpty(uint polityId, uint hqSiteId)
+        private void SeedStarterStocksIfEmpty(uint polityId, uint hqSiteId, bool isFreshWorld)
         {
             int existingSteel = Engine.GetSiteGoodQuantity(hqSiteId, MaterialGood.SteelParts);
             int existingFuel = Engine.GetSiteGoodQuantity(hqSiteId, MaterialGood.Fuel);
@@ -586,11 +589,12 @@ namespace Civis.Metropolis.Mod
 
             bool isPlayer = polityId == LivingWorldController.PlayerPolityId;
             int mult = isPlayer ? 2 : 1;
+            int bonus = isFreshWorld && _mod.Settings != null ? _mod.Settings.StartingMaterialUnits : 0;
 
             Engine.SeedInitialStock(polityId, hqSiteId, MaterialGood.Food, 40 * mult);
             Engine.SeedInitialStock(polityId, hqSiteId, MaterialGood.Fuel, 35 * mult);
-            Engine.SeedInitialStock(polityId, hqSiteId, MaterialGood.SteelParts, 45 * mult);
-            Engine.SeedInitialStock(polityId, hqSiteId, MaterialGood.Munitions, 30 * mult);
+            Engine.SeedInitialStock(polityId, hqSiteId, MaterialGood.SteelParts, 45 * mult + bonus);
+            Engine.SeedInitialStock(polityId, hqSiteId, MaterialGood.Munitions, 30 * mult + bonus);
             Engine.SeedInitialStock(polityId, hqSiteId, MaterialGood.PowerReserve, 30 * mult);
         }
 

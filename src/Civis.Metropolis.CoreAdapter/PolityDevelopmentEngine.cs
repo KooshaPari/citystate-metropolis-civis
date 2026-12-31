@@ -714,7 +714,9 @@ namespace Civis.Metropolis.CoreAdapter
                 }
 
                 int daysSinceLast = currentDay - state.LastExpansionDay;
-                int cadenceDays = ResolveExpansionCadenceDays(state);
+                int cadenceDays = effectiveSettings.AiExpansionCadenceDays > 0
+                    ? effectiveSettings.AiExpansionCadenceDays
+                    : ResolveExpansionCadenceDays(state);
                 if (daysSinceLast < cadenceDays)
                 {
                     continue;
@@ -909,12 +911,17 @@ namespace Civis.Metropolis.CoreAdapter
                 // 9. Continuous growth after Stage 4: mature polities keep adding
                 //    connected district rings, industrial/logistics yards and border
                 //    fortifications instead of freezing at a fixed cap.
-                if (state.DevelopmentStage >= 4
+                // Also allows a Stage 2/3 polity with maxed road spurs to keep claiming land
+                // and creating frontier sites instead of stalling at StarterCamp + RoadSpurs.
+                bool hasGrowthCapacity = state.BuiltRoadSpurs < roadSpurCap
+                    || state.RoadGraph.EdgeCount < roadSegmentCap;
+                if (state.DevelopmentStage >= 2
+                    && hasGrowthCapacity
                     && !didAction
                     && CanAffordWithReserve(world, polity, RoadSpurCostMinor + PropClusterCostMinor))
                 {
                     SettlementBuildOrder growth = EmitContinuousGrowthOrder(
-                        world, grid, polity, state, isLandTile);
+                        world, grid, polity, state, isLandTile, currentDay);
                     if (growth != null && growth.RoadSegments.Count > 0)
                     {
                         long growthCost = RoadSpurCostMinor + PropClusterCostMinor;
@@ -923,6 +930,7 @@ namespace Civis.Metropolis.CoreAdapter
                         summary.BuildOrders.Add(growth);
                         // EmitContinuousGrowthOrder already increments BuiltHqBlocks exactly once
                         // on success. Incrementing here double-counted every mature ring.
+                        state.LastExpansionDay = currentDay;
                         summary.TreatiesSigned += EvaluateInterAiDiplomacy(world, polity, state, effectiveSettings);
                     }
                 }
@@ -999,7 +1007,8 @@ namespace Civis.Metropolis.CoreAdapter
             TileGrid grid,
             PolityState polity,
             PolitySettlementState state,
-            Func<TileCoord, bool> isLandTile = null)
+            Func<TileCoord, bool> isLandTile = null,
+            int currentDay = -1)
         {
             if (world == null || grid == null || polity == null || state == null)
             {
@@ -1050,7 +1059,7 @@ namespace Civis.Metropolis.CoreAdapter
             order.ActivityLabel = "continuous_district_growth";
             state.BuiltRoadSpurs++;
             state.BuiltHqBlocks++;
-            state.LastExpansionDay = (int)world.CurrentTick;
+            state.LastExpansionDay = currentDay >= 0 ? currentDay : (int)world.CurrentTick;
             return order;
         }
 

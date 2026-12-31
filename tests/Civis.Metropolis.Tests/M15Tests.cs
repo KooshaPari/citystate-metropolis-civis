@@ -668,7 +668,8 @@ namespace Civis.Metropolis.Tests
                 GodInfiniteSupply = false,
                 OverlayVisible = true,
                 TerritoryEnforcement = TerritoryEnforcementMode.WarnAndFriction,
-                MapMode = CivisMapMode.BorderFrictionAndClaims
+                MapMode = CivisMapMode.BorderFrictionAndClaims,
+                AiExpansionCadenceDays = 14
             });
 
             var envelope = new CivisMetropolisSaveEnvelope
@@ -691,6 +692,8 @@ namespace Civis.Metropolis.Tests
                 "TerritoryEnforcement must round-trip cleanly");
             Assert(loaded.GodSandbox.MapMode == CivisMapMode.BorderFrictionAndClaims,
                 "MapMode must round-trip cleanly");
+            Assert(loaded.GodSandbox.AiExpansionCadenceDays == 14,
+                "AiExpansionCadenceDays must round-trip cleanly");
             Assert(loaded.SettlementStates.Count == ctrl.World.Polities.Count,
                 "Expected all PolitySettlementState records restored");
 
@@ -751,6 +754,8 @@ namespace Civis.Metropolis.Tests
                 "Legacy M1 save must default TerritoryEnforcement to StrictBlock");
             Assert(loadedLegacy.GodSandbox.MapMode == CivisMapMode.Political,
                 "Legacy M1 save must default MapMode to Political");
+            Assert(loadedLegacy.GodSandbox.AiExpansionCadenceDays == 0,
+                "Legacy M1 save must default AiExpansionCadenceDays to 0");
             Assert(loadedLegacy.SettlementStates.Count == 0,
                 "Legacy M1 save without settlement_states block must deserialize cleanly");
         }

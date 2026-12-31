@@ -405,12 +405,13 @@ namespace Civis.Metropolis.Mod.HarmonyShims
             try
             {
                 bool same = string.Equals(__instance.openMainTool, buttonClicked, StringComparison.Ordinal);
-                __instance.CloseTools();
                 if (same)
                 {
+                    __instance.CloseTools();
                     return false;
                 }
 
+                __instance.CloseTools();
                 __instance.openMainTool = buttonClicked;
                 __instance.toolsSpriteGroup?.SelectButton(buttonClicked);
                 AccessTools.Method(typeof(ToolManager), "DisableAllButtonGroups")?.Invoke(__instance, null);
@@ -418,6 +419,10 @@ namespace Civis.Metropolis.Mod.HarmonyShims
                 if (isForces) toolbar.SelectCivisTab(1);
                 else if (isGod) toolbar.SelectCivisTab(2);
                 __instance.OpenBottomRight(true);
+                // DisableAllButtonGroups_Postfix runs after this prefix and would hide the
+                // sub-bar; re-assert activation after OpenBottomRight and rebuild layout
+                // synchronously so the buttons are raycastable on the very next click.
+                toolbar.SetCivisSubBarActive(true);
                 return false;
             }
             catch
@@ -430,7 +435,12 @@ namespace Civis.Metropolis.Mod.HarmonyShims
         {
             try
             {
-                _mod?.NativeBottomToolbar?.SetCivisSubBarActive(false);
+                string openTool = ToolManager._ != null ? ToolManager._.openMainTool : null;
+                if (!string.Equals(openTool, CivisForcesToolButtonId, StringComparison.Ordinal)
+                    && !string.Equals(openTool, CivisGodToolButtonId, StringComparison.Ordinal))
+                {
+                    _mod?.NativeBottomToolbar?.SetCivisSubBarActive(false);
+                }
             }
             catch
             {
