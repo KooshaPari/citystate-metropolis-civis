@@ -427,7 +427,7 @@ namespace Civis.Metropolis.ArsenalTests
                     "QuickSpamAliases must not contain blank keys or values.");
                 Assert(arsenal.TryGetById(alias.Value, out ArsenalUnitDefinition unit) && unit != null,
                     "Quick-spam alias '" + alias.Key + "' resolves to unknown arsenal id '" + alias.Value + "'.");
-                Assert(string.Equals(unit.Id, alias.Value, StringComparison.OrdinalIgnoreCase),
+                Assert(string.Equals(unit.Id, alias.Value, StringComparison.Ordinal),
                     "Quick-spam alias '" + alias.Key + "' case-mismatches arsenal id '" + alias.Value + "'.");
                 checkedAliases++;
             }
