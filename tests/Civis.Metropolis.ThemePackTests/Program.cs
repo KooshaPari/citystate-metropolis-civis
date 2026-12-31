@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Civis.Metropolis.CoreAdapter;
+using Civis.Metropolis.CoreAdapter.Arsenal;
+using Civis.Metropolis.CoreAdapter.Economy;
 
 namespace Civis.Metropolis.ThemePackTests
 {
@@ -22,6 +24,10 @@ namespace Civis.Metropolis.ThemePackTests
             Run("ColdWar1985DisablesModernUavsAndAdds1985Air", () => TestColdWar1985DisablesModernUavsAndAdds1985Air(basePackPath, coldWarPackPath));
             Run("ColdWar1985ReplacesAndAppendsUnitsAndPolities", () => TestColdWar1985ReplacesAndAppendsUnitsAndPolities(basePackPath, coldWarPackPath));
             Run("ColdWar1985PreservesAllCombinedArmsCategories", () => TestColdWar1985PreservesAllCombinedArmsCategories(basePackPath, coldWarPackPath));
+            Run("ColdWar1985DisabledAndAddedUnitIdParity", () => TestColdWar1985DisabledAndAddedUnitIdParity(basePackPath, coldWarPackPath));
+            Run("ModernPackUnitRoleParityWithGameCapabilityCatalog", () => TestModernPackUnitRoleParityWithGameCapabilityCatalog(repoRoot));
+            Run("ColdWar1985UnitRoleParityWithGameCapabilityCatalog", () => TestColdWar1985UnitRoleParityWithGameCapabilityCatalog(repoRoot, coldWarPackPath));
+            Run("GameCapabilityCatalogUnlockedRolesParityWithPackAndArsenal", () => TestGameCapabilityCatalogUnlockedRolesParityWithPackAndArsenal(repoRoot));
             Run("DefectUnknownDisabledUnitIdFailsClosed", () => TestDefectUnknownDisabledUnitIdFailsClosed(basePackPath));
             Run("DefectUnsupportedOverrideSchemaVersionFailsClosed", () => TestDefectUnsupportedOverrideSchemaVersionFailsClosed(basePackPath));
             Run("DefectDuplicateOverrideUnitIdFailsClosed", () => TestDefectDuplicateOverrideUnitIdFailsClosed(basePackPath));
@@ -106,6 +112,146 @@ namespace Civis.Metropolis.ThemePackTests
             {
                 AssertTrue(categories.Contains(cat), "Merged pack missing combined-arms category: " + cat);
             }
+        }
+
+        private static void TestColdWar1985DisabledAndAddedUnitIdParity(string basePackPath, string coldWarPackPath)
+        {
+            ModernDataPack basePack = ModernPackLoader.LoadFromFile(basePackPath);
+            ModernDataPack merged = ModernPackLoader.LoadFromFile(basePackPath, coldWarPackPath);
+
+            var baseIds = new HashSet<string>(basePack.Units.Select(u => u.Id), StringComparer.Ordinal);
+            var mergedIds = new HashSet<string>(merged.Units.Select(u => u.Id), StringComparer.Ordinal);
+            string[] expectedDisabled = { "uav.kestrel_isr", "uav.talon_ucav" };
+            string[] expectedAdded =
+            {
+                "arty.tempest_85_rocket",
+                "air.falcon_85_recon",
+                "air.sabre_85_strike"
+            };
+
+            foreach (string id in expectedDisabled)
+            {
+                AssertTrue(baseIds.Contains(id), "Base modern pack missing disabled id: " + id);
+                AssertTrue(!mergedIds.Contains(id), "Cold-war override failed to disable id: " + id);
+            }
+
+            foreach (string id in expectedAdded)
+            {
+                AssertTrue(!baseIds.Contains(id), "Added id already existed in base pack: " + id);
+                AssertTrue(mergedIds.Contains(id), "Cold-war override missing added id: " + id);
+            }
+
+            AssertEqual(baseIds.Count - expectedDisabled.Length + expectedAdded.Length, mergedIds.Count,
+                "Merged unit id set cardinality");
+            foreach (string id in mergedIds)
+            {
+                AssertTrue(baseIds.Contains(id) || expectedAdded.Contains(id), "Unexpected merged unit id: " + id);
+            }
+
+            var basePolityIds = new HashSet<string>(basePack.PolityArchetypes.Select(p => p.Id), StringComparer.Ordinal);
+            var mergedPolityIds = new HashSet<string>(merged.PolityArchetypes.Select(p => p.Id), StringComparer.Ordinal);
+            foreach (string id in basePolityIds)
+            {
+                AssertTrue(mergedPolityIds.Contains(id), "Cold-war override dropped base polity id: " + id);
+            }
+
+            AssertTrue(mergedPolityIds.Contains("polity.nonaligned_pact"), "Cold-war override missing appended polity id");
+            AssertEqual(5, mergedPolityIds.Count, "Merged polity id set cardinality");
+        }
+
+        private static void TestModernPackUnitRoleParityWithGameCapabilityCatalog(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            GameCapabilityCatalog capabilities = GameCapabilityCatalogLoader.LoadFromModRoot(repoRoot);
+            var unlockedRoles = new HashSet<string>(
+                capabilities.Structures.SelectMany(s => s.UnlockedUnitRoles), StringComparer.Ordinal);
+            string[] requiredCategories = { "armor", "ifv", "artillery", "sam_radar", "uav_air", "naval" };
+            string[] supportRoles = { "infantry", "garrison", "logistics", "maritime_convoy" };
+
+            foreach (string category in requiredCategories)
+            {
+                AssertTrue(unlockedRoles.Contains(category),
+                    "GameCapabilityCatalog unlockedUnitRoles missing modern pack category: " + category);
+            }
+
+            foreach (string role in supportRoles)
+            {
+                AssertTrue(unlockedRoles.Contains(role),
+                    "GameCapabilityCatalog unlockedUnitRoles missing support role: " + role);
+            }
+
+            foreach (InfrastructureDefinition structure in capabilities.Structures)
+            {
+                foreach (string role in structure.UnlockedUnitRoles)
+                {
+                    AssertTrue(requiredCategories.Contains(role) || supportRoles.Contains(role),
+                        "GameCapabilityCatalog structure '" + structure.Id + "' unlocks unknown pack role: " + role);
+                }
+            }
+
+            AssertEqual(GameCapabilityCatalogLoader.RequiredStructureIds.Length, capabilities.Structures.Count,
+                "GameCapabilityCatalog required structure id count");
+        }
+
+        private static void TestColdWar1985UnitRoleParityWithGameCapabilityCatalog(string repoRoot, string coldWarPackPath)
+        {
+            ModernDataPack merged = ModernPackLoader.LoadFromModRoot(repoRoot, coldWarPackPath);
+            GameCapabilityCatalog capabilities = GameCapabilityCatalogLoader.LoadFromModRoot(repoRoot);
+            var unlockedRoles = new HashSet<string>(
+                capabilities.Structures.SelectMany(s => s.UnlockedUnitRoles), StringComparer.Ordinal);
+            var categories = new HashSet<string>(merged.Units.Select(u => u.Category), StringComparer.Ordinal);
+            string[] supportRoles = { "infantry", "garrison", "logistics", "maritime_convoy" };
+
+            foreach (string category in categories)
+            {
+                AssertTrue(unlockedRoles.Contains(category),
+                    "GameCapabilityCatalog unlockedUnitRoles missing cold-war category: " + category);
+            }
+
+            foreach (string category in unlockedRoles)
+            {
+                AssertTrue(categories.Contains(category) || supportRoles.Contains(category),
+                    "Cold-war pack missing category unlocked by GameCapabilityCatalog: " + category);
+            }
+        }
+
+        private static void TestGameCapabilityCatalogUnlockedRolesParityWithPackAndArsenal(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            GameCapabilityCatalog capabilities = GameCapabilityCatalogLoader.LoadFromModRoot(repoRoot);
+            string arsenalPath = Path.Combine(repoRoot, "data", "packs", "modern-default", "arsenal-units.json");
+            ArsenalCatalog arsenal = ArsenalCatalogLoader.LoadFromFile(arsenalPath);
+
+            var packCategories = new HashSet<string>(pack.Units.Select(u => u.Category), StringComparer.Ordinal);
+            var capabilityRoles = new HashSet<string>(
+                capabilities.Structures.SelectMany(s => s.UnlockedUnitRoles), StringComparer.Ordinal);
+            string[] supportRoles = { "infantry", "garrison", "logistics", "maritime_convoy" };
+
+            foreach (string role in capabilityRoles)
+            {
+                AssertTrue(packCategories.Contains(role) || supportRoles.Contains(role),
+                    "Capability role missing from modern-default pack: " + role);
+            }
+
+            foreach (string category in packCategories)
+            {
+                AssertTrue(capabilityRoles.Contains(category), "Pack category missing from capability roles: " + category);
+            }
+
+            var arsenalRoles = new HashSet<string>(
+                arsenal.Units.Select(u => u.RequiredFacilityRole), StringComparer.Ordinal);
+            string[] requiredArsenalRoles =
+            {
+                "Barracks", "MotorPool", "ArtilleryDepot", "ArmorFactory", "Airbase", "NavalYard", "DroneWorkshop"
+            };
+            foreach (string role in requiredArsenalRoles)
+            {
+                AssertTrue(arsenalRoles.Contains(role), "Arsenal catalog missing requiredFacilityRole: " + role);
+            }
+
+            AssertEqual(GameCapabilityCatalogLoader.RequiredStructureIds.Length, capabilities.Structures.Count,
+                "GameCapabilityCatalog structure id parity");
+            AssertEqual(10, arsenalRoles.Count, "Arsenal requiredFacilityRole set cardinality");
         }
 
         private static void TestDefectUnknownDisabledUnitIdFailsClosed(string basePackPath)
