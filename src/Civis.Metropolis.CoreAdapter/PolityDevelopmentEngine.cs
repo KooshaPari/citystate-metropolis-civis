@@ -131,6 +131,11 @@ namespace Civis.Metropolis.CoreAdapter
             }
         }
 
+        public void UnmarkSiteBuilt(uint siteId)
+        {
+            BuiltSiteIds?.Remove(siteId);
+        }
+
         public PolitySettlementState Clone()
         {
             return new PolitySettlementState
@@ -914,7 +919,7 @@ namespace Civis.Metropolis.CoreAdapter
                 // Also allows a Stage 2/3 polity with maxed road spurs to keep claiming land
                 // and creating frontier sites instead of stalling at StarterCamp + RoadSpurs.
                 bool hasGrowthCapacity = state.BuiltRoadSpurs < roadSpurCap
-                    || state.RoadGraph.EdgeCount < roadSegmentCap;
+                    && state.RoadGraph.EdgeCount < roadSegmentCap;
                 if (state.DevelopmentStage >= 2
                     && hasGrowthCapacity
                     && !didAction
@@ -932,6 +937,11 @@ namespace Civis.Metropolis.CoreAdapter
                         // on success. Incrementing here double-counted every mature ring.
                         state.LastExpansionDay = currentDay;
                         summary.TreatiesSigned += EvaluateInterAiDiplomacy(world, polity, state, effectiveSettings);
+                    }
+                    else
+                    {
+                        // Avoid churning every day when continuous growth cannot place new edges/buildings.
+                        state.LastExpansionDay = currentDay;
                     }
                 }
             }
@@ -977,7 +987,7 @@ namespace Civis.Metropolis.CoreAdapter
             return MaxRoadSpursPerPolity + wealthSteps * 4 + populationSteps * 4;
         }
 
-        private static int ResolveRoadSegmentCap(PolityState polity)
+        public static int ResolveRoadSegmentCap(PolityState polity)
         {
             int wealthSteps = polity == null ? 0 : (int)Math.Min(4L, Math.Max(0L, polity.TreasuryMinor / 75000L));
             int populationSteps = polity == null ? 0 : Math.Min(4, Math.Max(0, polity.OwnedTiles.Count / 4));
@@ -1071,9 +1081,7 @@ namespace Civis.Metropolis.CoreAdapter
             bool useGrowthBudget = false)
         {
             int roadWidth = polity.Type == PolityType.Raider ? 6 : 12;
-            int maxEdges = useGrowthBudget
-                ? 3
-                : Math.Min(3, Math.Max(0, ResolveRoadSegmentCap(polity) - state.RoadGraph.EdgeCount));
+            int maxEdges = Math.Min(3, Math.Max(0, ResolveRoadSegmentCap(polity) - state.RoadGraph.EdgeCount));
             if (maxEdges <= 0)
             {
                 return null;
@@ -1368,9 +1376,17 @@ namespace Civis.Metropolis.CoreAdapter
 
             if (state.BuiltBuildings.Count >= MaxBuildingsPerPolity)
             {
-                // Continuous growth recycles the oldest district ring only for a candidate
-                // that passed validation and is actually being placed.
-                state.BuiltBuildings.RemoveAt(0);
+                // Continuous growth recycles the oldest non-core building only for a candidate
+                // that passed validation and is actually being placed. Index 0 is the starter
+                // HQ/core anchor and must never be evicted.
+                if (state.BuiltBuildings.Count > 1)
+                {
+                    state.BuiltBuildings.RemoveAt(1);
+                }
+                else
+                {
+                    return;
+                }
             }
 
             state.BuiltBuildings.Add(candidate);

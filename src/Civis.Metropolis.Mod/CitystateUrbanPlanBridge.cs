@@ -368,6 +368,7 @@ namespace Civis.Metropolis.Mod
                 DetachedVpigLotSpawner.UnregisterAndDestroy(_spawnedLots[i]);
             }
             _spawnedLots.Clear();
+            _occupied.ClearDetached();
             _materializedParcelKeys.Clear();
             _materializedRoadKeys.Clear();
             _materializedJunctionPairs.Clear();
@@ -387,6 +388,11 @@ namespace Civis.Metropolis.Mod
                 return;
             }
 
+            if (DetachedVpigLotSpawner.WaterDataPending())
+            {
+                return;
+            }
+
             PlacementSpatialIndex.RebuildFromHost(_occupied);
 
             if (_rootGo == null)
@@ -402,7 +408,7 @@ namespace Civis.Metropolis.Mod
             {
                 PlannedParcelLot p = plan.Parcels[i];
                 string key = plan.PolityId + ":" + p.ParcelId;
-                if (!_materializedParcelKeys.Add(key))
+                if (_materializedParcelKeys.Contains(key))
                 {
                     continue;
                 }
@@ -415,15 +421,22 @@ namespace Civis.Metropolis.Mod
                 // across save/reload. Clamp upper bound widened to 8 for larger compounds.
                 int jitterCols = (p.StyleSeed % 3) - 1;   // -1 / 0 / +1
                 int jitterRows = ((p.StyleSeed / 3) % 3) - 1;
-                int cols = Mathf.Clamp(Mathf.RoundToInt((p.WidthMm * 0.001f) / DetachedVpigLotSpawner.CellSizeMeters) + jitterCols, 2, 8);
-                int rows = Mathf.Clamp(Mathf.RoundToInt((p.DepthMm * 0.001f) / DetachedVpigLotSpawner.CellSizeMeters) + jitterRows, 2, 8);
+                int baseCols = Mathf.RoundToInt((p.WidthMm * 0.001f) / DetachedVpigLotSpawner.CellSizeMeters);
+                int baseRows = Mathf.RoundToInt((p.DepthMm * 0.001f) / DetachedVpigLotSpawner.CellSizeMeters);
+                int cols = Mathf.Clamp(baseCols + jitterCols, 2, 8);
+                int rows = Mathf.Clamp(baseRows + jitterRows, 2, 8);
                 byte floors = (byte)Mathf.Clamp(p.Stories, 1, 10);
 
                 ResolveEstateAndServiceForZone(p.ZoneKind, out EstateType estate, out ServiceType service);
                 Quaternion rot = Quaternion.Euler(0f, yawDeg, 0f);
                 float halfW = (cols - 1) * 0.5f * DetachedVpigLotSpawner.CellSizeMeters;
                 float halfD = (rows - 1) * 0.5f * DetachedVpigLotSpawner.CellSizeMeters;
-                Vector3 origin = new Vector3(cx, 0f, cz) - (rot * Vector3.right * halfW) - (rot * Vector3.forward * halfD);
+                float baseHalfD = (Mathf.Clamp(baseRows, 2, 8) - 1) * 0.5f * DetachedVpigLotSpawner.CellSizeMeters;
+                // Shift center outward away from the fronting street when jitter adds rows
+                // so the street-facing edge never encroaches into road clearance.
+                float outwardShift = rows > baseRows ? (halfD - baseHalfD) : 0f;
+                Vector3 adjustedCenter = new Vector3(cx, 0f, cz) + (rot * Vector3.forward * outwardShift);
+                Vector3 origin = adjustedCenter - (rot * Vector3.right * halfW) - (rot * Vector3.forward * halfD);
                 byte paletteIdx = (byte)((plan.PolityId * 5u + (uint)p.StyleSeed) % 12u);
 
                 if (!IsFootprintClearOfRoads(origin, rot, cols, rows, 6f))
@@ -457,8 +470,9 @@ namespace Civis.Metropolis.Mod
 
                 if (lu != null && lu.transform != null)
                 {
+                    _materializedParcelKeys.Add(key);
                     _spawnedLots.Add(lu);
-                    _occupied.Add(lu.transform.position);
+                    _occupied.RegisterDetachedFootprint(origin, rot, cols, rows, DetachedVpigLotSpawner.CellSizeMeters);
                 }
             }
         }
@@ -466,6 +480,11 @@ namespace Civis.Metropolis.Mod
         private void MaterializePlanRoads(UrbanBuildPlan plan)
         {
             if (plan == null || plan.Segments == null || plan.Junctions == null)
+            {
+                return;
+            }
+
+            if (DetachedVpigLotSpawner.WaterDataPending())
             {
                 return;
             }
@@ -490,20 +509,13 @@ namespace Civis.Metropolis.Mod
                 }
 
                 string key = plan.PolityId + ":" + seg.SegmentId;
-                if (!_materializedRoadKeys.Add(key))
+                if (_materializedRoadKeys.Contains(key))
                 {
                     continue;
                 }
 
                 Vector3 start = new Vector3(a.XMm * 0.001f, 0f, a.ZMm * 0.001f);
                 Vector3 end = new Vector3(b.XMm * 0.001f, 0f, b.ZMm * 0.001f);
-
-                // Defer until the water mask is loaded; committing plan roads before the
-                // mask is ready is exactly how wet segments get created.
-                if (DetachedVpigLotSpawner.WaterDataPending())
-                {
-                    continue;
-                }
 
                 Vector3 mid = Vector3.Lerp(start, end, 0.5f);
                 if (!DetachedVpigLotSpawner.IsDryGround(start)
@@ -536,7 +548,7 @@ namespace Civis.Metropolis.Mod
                 // Dedup against already-materialized junction pairs so the two materializers
                 // cannot lay overlapping roads between the same two live intersections.
                 long pairKey = JunctionPairKey(startJunction, endJunction, start, end);
-                if (!_materializedJunctionPairs.Add(pairKey))
+                if (_materializedJunctionPairs.Contains(pairKey))
                 {
                     continue;
                 }
@@ -553,6 +565,8 @@ namespace Civis.Metropolis.Mod
                     if (SGModEdit.TryAddRoad(start, h0, h1, end, width, style,
                         out SGModEdit.Road addedRoad, out _))
                     {
+                        _materializedRoadKeys.Add(key);
+                        _materializedJunctionPairs.Add(pairKey);
                         // Prefer the junctions the host actually assigned to the new road.
                         if (addedRoad.startJunction >= 0) startJunction = addedRoad.startJunction;
                         if (addedRoad.endJunction >= 0) endJunction = addedRoad.endJunction;

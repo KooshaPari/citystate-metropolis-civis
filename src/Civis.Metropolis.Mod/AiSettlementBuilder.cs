@@ -53,6 +53,8 @@ namespace Civis.Metropolis.Mod
 
         private readonly CivisMetropolisMod _mod;
         private readonly Queue<SettlementBuildOrder> _orderQueue = new Queue<SettlementBuildOrder>();
+        private readonly List<SettlementBuildOrder> _deferredSeedOrders = new List<SettlementBuildOrder>();
+        private readonly Dictionary<uint, int> _seedAnchorRetryCounts = new Dictionary<uint, int>();
         private readonly List<int> _largeProps = new List<int>();
         private readonly List<int> _mediumProps = new List<int>();
         private readonly List<int> _smallProps = new List<int>();
@@ -175,6 +177,8 @@ namespace Civis.Metropolis.Mod
         public void ClearQueue()
         {
             _orderQueue.Clear();
+            _deferredSeedOrders.Clear();
+            _seedAnchorRetryCounts.Clear();
         }
 
         /// <summary>
@@ -214,6 +218,9 @@ namespace Civis.Metropolis.Mod
 
             _disposed = true;
             _orderQueue.Clear();
+            _deferredSeedOrders.Clear();
+            _seedAnchorRetryCounts.Clear();
+            _occupied.ClearDetached();
             _spawnedBuildingKeys.Clear();
             if (_assetRegistry != null)
             {
@@ -329,6 +336,16 @@ namespace Civis.Metropolis.Mod
                 ExecuteBuildOrder(order);
                 executed++;
                 ExecutedOrdersCount++;
+            }
+
+            if (_deferredSeedOrders.Count > 0)
+            {
+                for (int i = 0; i < _deferredSeedOrders.Count; i++)
+                {
+                    _orderQueue.Enqueue(_deferredSeedOrders[i]);
+                }
+
+                _deferredSeedOrders.Clear();
             }
 
             return executed;
@@ -471,16 +488,18 @@ namespace Civis.Metropolis.Mod
             }
 
             Vec3 center = grid.TileToWorldCenter(tile);
-            if (IsDryLand(new Vector3(center.X, 0f, center.Z)))
+            if (!IsDryLand(new Vector3(center.X, 0f, center.Z)))
             {
-                return true;
+                return false;
             }
 
             float q = grid.TileSizeMeters * 0.25f;
-            return IsDryLand(new Vector3(center.X + q, 0f, center.Z + q))
-                || IsDryLand(new Vector3(center.X - q, 0f, center.Z + q))
-                || IsDryLand(new Vector3(center.X + q, 0f, center.Z - q))
-                || IsDryLand(new Vector3(center.X - q, 0f, center.Z - q));
+            int dryQuadrants = 0;
+            if (IsDryLand(new Vector3(center.X + q, 0f, center.Z + q))) dryQuadrants++;
+            if (IsDryLand(new Vector3(center.X - q, 0f, center.Z + q))) dryQuadrants++;
+            if (IsDryLand(new Vector3(center.X + q, 0f, center.Z - q))) dryQuadrants++;
+            if (IsDryLand(new Vector3(center.X - q, 0f, center.Z - q))) dryQuadrants++;
+            return dryQuadrants >= 2;
         }
 
         private void DiscoverBuildingSets()
@@ -738,11 +757,23 @@ namespace Civis.Metropolis.Mod
             {
                 if (!TryFindDryFlatAnchor(order.CenterX, order.CenterZ, out offsetX, out offsetZ))
                 {
-                    _mod?.Log("[CivisMetropolis] Skipped seed build order " + order.OrderId + ": no dry flat ground near ("
-                        + Mathf.RoundToInt(order.CenterX) + "," + Mathf.RoundToInt(order.CenterZ) + ").");
+                    int attempts = 1;
+                    if (_seedAnchorRetryCounts.TryGetValue(order.PolityId, out int prev))
+                    {
+                        attempts = prev + 1;
+                    }
+                    _seedAnchorRetryCounts[order.PolityId] = attempts;
+                    _deferredSeedOrders.Add(order);
+                    if (attempts == 1 || attempts % 10 == 0)
+                    {
+                        _mod?.Log("[CivisMetropolis] Deferred seed build order " + order.OrderId
+                            + " (attempt " + attempts + "): no dry flat ground near ("
+                            + Mathf.RoundToInt(order.CenterX) + "," + Mathf.RoundToInt(order.CenterZ) + ").");
+                    }
                     return;
                 }
 
+                _seedAnchorRetryCounts.Remove(order.PolityId);
                 _mod?.Controller?.ApplyPolityAnchorShift(order.PolityId, offsetX, offsetZ);
             }
 
@@ -900,6 +931,7 @@ namespace Civis.Metropolis.Mod
 
                 // 4. Filtered decorative props strictly via VPIGPropManager (NEVER SGModEdit.TryAddProp for AI buildings!)
                 bool anyVpigProp = false;
+                var tempPrefabs = new List<GameObject>();
                 for (int i = 0; i < order.PropPlacements.Count; i++)
                 {
                     PlannedPropPlacement p = order.PropPlacements[i];
@@ -936,12 +968,9 @@ namespace Civis.Metropolis.Mod
                             prefab = new GameObject("Civis_Fortification_" + propName);
                             prefab.AddComponent<MeshFilter>().sharedMesh = cleanRoomMesh;
                             prefab.AddComponent<MeshRenderer>().sharedMaterial = _assetRegistry.GetMaterial(false);
+                            tempPrefabs.Add(prefab);
                         }
                         VPIGPropManager.Register(ownerKey, prefab, trs, Mathf.Clamp(propDef.propSize, 0, 6));
-                        if (cleanRoomMesh != null)
-                        {
-                            UnityEngine.Object.Destroy(prefab);
-                        }
                         _vpigPropOwnerKeys.Add(ownerKey);
                         anyVpigProp = true;
                         propsAdded++;
@@ -959,6 +988,15 @@ namespace Civis.Metropolis.Mod
                 if (anyVpigProp)
                 {
                     try { VPIGPropManager.Flush(); } catch { }
+                }
+
+                // VPIGPropManager consumes temporary prefabs on Flush; destroy only after Flush.
+                for (int i = 0; i < tempPrefabs.Count; i++)
+                {
+                    if (tempPrefabs[i] != null)
+                    {
+                        try { UnityEngine.Object.Destroy(tempPrefabs[i]); } catch { }
+                    }
                 }
 
                 if (roadsAdded > 0 || buildingsBuilt > 0 || fencesAdded > 0 || propsAdded > 0)
@@ -1067,7 +1105,12 @@ namespace Civis.Metropolis.Mod
 
             float halfW = (cols - 1) * 0.5f * BuildingCellSizeMeters;
             float halfD = (rows - 1) * 0.5f * BuildingCellSizeMeters;
-            Vector3 origin = worldCenter - (rot * Vector3.right * halfW) - (rot * Vector3.forward * halfD);
+            float baseHalfD = (Mathf.Clamp(bp.FootprintRows, 2, 8) - 1) * 0.5f * BuildingCellSizeMeters;
+            // Shift center outward away from the fronting street when jitter adds rows
+            // so the street-facing edge never encroaches into road clearance.
+            float outwardShift = rows > bp.FootprintRows ? (halfD - baseHalfD) : 0f;
+            Vector3 adjustedCenter = worldCenter + (rot * Vector3.forward * outwardShift);
+            Vector3 origin = adjustedCenter - (rot * Vector3.right * halfW) - (rot * Vector3.forward * halfD);
 
             // Check every footprint corner, edge midpoint and center with road-width
             // clearance BEFORE any building is created, not just the center pixel.
@@ -1105,7 +1148,7 @@ namespace Civis.Metropolis.Mod
             }
 
             _spawnedDetachedLots.Add(lu);
-            _occupied.Add(lu.transform.position);
+            _occupied.RegisterDetachedFootprint(origin, rot, cols, rows, BuildingCellSizeMeters);
             _spawnedBuildingKeys.Add(dedupKey);
             SpawnedBuildingsCount++;
             chosenSetName = bp.Style + ":" + estate;
