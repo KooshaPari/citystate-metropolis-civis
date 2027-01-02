@@ -227,6 +227,11 @@ namespace Civis.Metropolis.Mod
             ulong formationCounter = 0UL;
             foreach (uint polityId in controller.World.Polities.Keys)
             {
+                if (polityId == 0u)
+                {
+                    continue;
+                }
+
                 formationCounter++;
                 ulong seed = SplitMix64.Next(ref formationCounter) ^ ((ulong)polityId * 0x9E3779B97F4A7C15UL);
                 seed ^= (ulong)(uint)controller.DayCount * 0xD1B54A32D192ED03UL;
@@ -708,6 +713,11 @@ namespace Civis.Metropolis.Mod
 
             foreach (uint polityId in controller.World.Polities.Keys)
             {
+                if (polityId == 0u)
+                {
+                    continue;
+                }
+
                 RegisterProductionPolity(polityId);
             }
 
@@ -751,6 +761,11 @@ namespace Civis.Metropolis.Mod
             DrainPendingSpawns();
             foreach (uint polityId in _controller.World.Polities.Keys)
             {
+                if (polityId == 0u)
+                {
+                    continue;
+                }
+
                 string key = GetProductionKey(polityId);
                 try
                 {
@@ -814,6 +829,11 @@ namespace Civis.Metropolis.Mod
 
             foreach (uint polityId in _controller.World.Polities.Keys)
             {
+                if (polityId == 0u)
+                {
+                    continue;
+                }
+
                 string key = polityId.ToString(CultureInfo.InvariantCulture);
                 long[] baseline;
                 if (!_stockCreditBaseline.TryGetValue(key, out baseline))
@@ -1477,6 +1497,11 @@ namespace Civis.Metropolis.Mod
 
             foreach (uint polityId in _controller.World.Polities.Keys)
             {
+                if (polityId == 0u)
+                {
+                    continue;
+                }
+
                 bool isPlayer = polityId == LivingWorldController.PlayerPolityId;
                 DelegationProfile effectiveProfile = isPlayer && sandbox.Delegation == DelegationMask.Manual
                     ? DelegationProfile.Selective(false, false, false, MapDifficulty(sandbox.DifficultyTier))

@@ -39,6 +39,7 @@ namespace Civis.Metropolis.Tests
             run("M2M3_SaveCodec_RejectsRootFieldOverflow_WithCapacityDiagnostic", () => TestSaveCodecRootFieldGuard(repoRoot));
             run("V074_SaveCodec_ChunksUrbanStateAboveMaxFieldsPerBlock_AndKeepsLegacyCompat", () => TestSaveCodecUrbanStateChunking(repoRoot));
             run("DEEPSOAK_SaveCodec_SingleHugeSettlementAndPlan_ChunkedRoundTrip", () => TestSaveCodecSingleHugeSettlementAndPlan(repoRoot));
+            run("V082_SaveCodec_ChunksTandemStateAboveMaxFieldsPerBlock_AndLegacyCompat", () => TestSaveCodecTandemStateChunking(repoRoot));
         }
 
         private static void Assert(bool condition, string message)
@@ -1897,6 +1898,113 @@ namespace Civis.Metropolis.Tests
                 Assert(legacy.UrbanState.Plans.Count == 1 && legacy.UrbanState.Plans[0].Junctions.Count == 1
                     && legacy.UrbanState.Plans[0].Roads.Count == 1 && legacy.UrbanState.Plans[0].Parcels[0].ParcelId == 17,
                     "Legacy urban plan deserialization failed.");
+            }
+
+            ctrl.World.AssertAllInvariants();
+        }
+
+        private static void TestSaveCodecTandemStateChunking(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 4103UL, cityId: "v082-tandem-chunk");
+
+            const int hugeFacilityCount = 4150;
+            var tandem = new TandemPersistenceState();
+            for (int i = 0; i < hugeFacilityCount; i++)
+            {
+                tandem.Facilities.Add(new TandemFacilityRecord
+                {
+                    SiteId = (uint)(100000 + i),
+                    PolityId = (uint)(1 + (i % 4)),
+                    StructureId = "fob_alpha",
+                    DisplayName = "Facility " + i.ToString(CultureInfo.InvariantCulture),
+                    TileX = i % 16,
+                    TileY = (i / 16) % 16,
+                    IsCoastal = (i % 5) == 0,
+                    ConstructionDaysRemaining = i % 7,
+                    PrimarySupplyDepotSiteId = (uint)(50 + (i % 3))
+                });
+            }
+            tandem.PolityTechTiers[1u] = 3;
+            tandem.PolityTechTiers[2u] = 2;
+            tandem.PolityWcon[1u] = 1;
+            tandem.PolityWcon[2u] = 2;
+
+            var envelope = new CivisMetropolisSaveEnvelope
+            {
+                FormatVersion = CivisMetropolisSaveCodec.CurrentFormatVersion,
+                ModVersion = "0.8.2",
+                CoreCommitSha = CoreSelfCheck.PinnedCoreCommitSha,
+                ActivePackId = pack.PackId,
+                MapWorldSizeMeters = ctrl.Bounds.WorldSizeMeters,
+                MapGridDimension = ctrl.Grid.GridDimension,
+                MapIsExtended = ctrl.Bounds.IsExtendedMap,
+                MapBounds = ctrl.Bounds,
+                GodSandbox = ctrl.SandboxSettings.Clone(),
+                TandemState = tandem,
+                World = ctrl.World
+            };
+
+            byte[] bytes = CivisMetropolisSaveCodec.Serialize(envelope);
+            CivisMetropolisSaveEnvelope restored = CivisMetropolisSaveCodec.Deserialize(bytes, CivisSaveLoadOptions.StrictTest());
+
+            Assert(restored.TandemState.Facilities.Count == hugeFacilityCount,
+                "Huge tandem_state Facilities count lost: " + restored.TandemState.Facilities.Count + " != " + hugeFacilityCount);
+            Assert(restored.TandemState.Facilities[0].SiteId == 100000u
+                && restored.TandemState.Facilities[hugeFacilityCount - 1].SiteId == (uint)(100000 + hugeFacilityCount - 1),
+                "Chunked tandem_state first/last facility SiteId mismatch.");
+            Assert(restored.TandemState.PolityTechTiers[1u] == 3 && restored.TandemState.PolityTechTiers[2u] == 2,
+                "Chunked tandem_state PolityTechTiers mismatch.");
+            Assert(restored.TandemState.PolityWcon[1u] == 1 && restored.TandemState.PolityWcon[2u] == 2,
+                "Chunked tandem_state PolityWcon mismatch.");
+
+            // Legacy unchunked tandem_state payload must still deserialize cleanly.
+            using (var stream = new MemoryKeyedStream())
+            {
+                stream.Write(0x4D535643u);
+                var header = new KeyedBlockWriter();
+                header.WriteInt32(CivisMetropolisSaveCodec.FormatVersionKey, CivisMetropolisSaveCodec.CurrentFormatVersion);
+                header.WriteString("mod_version", "0.8.1");
+                header.WriteString("world_checksum", KeyedSerializer.WorldChecksum(ctrl.World));
+                header.WriteBlock("tandem_state", ts =>
+                {
+                    ts.WriteInt32("facility_count", 1);
+                    ts.WriteBlock("f_0", fb =>
+                    {
+                        fb.WriteUInt32("site_id", 9001u);
+                        fb.WriteUInt32("polity_id", 1u);
+                        fb.WriteString("structure_id", "depot_alpha");
+                        fb.WriteString("display_name", "Legacy Depot");
+                        fb.WriteInt32("tx", 4);
+                        fb.WriteInt32("ty", 5);
+                        fb.WriteBool("is_coastal", true);
+                        fb.WriteInt32("build_days_rem", 2);
+                        fb.WriteUInt32("primary_depot", 10u);
+                    });
+                    ts.WriteInt32("tier_count", 1);
+                    ts.WriteBlock("t_0", tb =>
+                    {
+                        tb.WriteUInt32("pid", 1u);
+                        tb.WriteInt32("tier", 4);
+                    });
+                    ts.WriteInt32("wcon_count", 1);
+                    ts.WriteBlock("w_0", wb =>
+                    {
+                        wb.WriteUInt32("pid", 1u);
+                        wb.WriteInt32("wcon", 2);
+                    });
+                });
+                header.FlushTo(stream);
+                KeyedSerializer.WriteWorld(ctrl.World, stream);
+
+                CivisMetropolisSaveEnvelope legacy = CivisMetropolisSaveCodec.Deserialize(stream.ToArray(), CivisSaveLoadOptions.Production());
+                Assert(legacy.TandemState.Facilities.Count == 1 && legacy.TandemState.Facilities[0].SiteId == 9001u,
+                    "Legacy unchunked tandem_state facility deserialization failed.");
+                Assert(legacy.TandemState.PolityTechTiers[1u] == 4,
+                    "Legacy unchunked tandem_state tier deserialization failed.");
+                Assert(legacy.TandemState.PolityWcon[1u] == 2,
+                    "Legacy unchunked tandem_state wcon deserialization failed.");
             }
 
             ctrl.World.AssertAllInvariants();
