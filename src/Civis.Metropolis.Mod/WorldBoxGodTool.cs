@@ -270,7 +270,10 @@ namespace Civis.Metropolis.Mod
 
                 case CivisMapToolMode.BuildNativeParcel:
                 {
-                    ArmNativeMilitaryParcel(_armedParcelSlot);
+                    ServiceType slot = HarmonyShims.NativeToolbarAndParcelShim.IsCivisServiceSlot(_armedParcelSlot)
+                        ? _armedParcelSlot
+                        : ResolveMilitaryServiceSlot(SelectedFacilityId);
+                    ArmNativeMilitaryParcel(slot);
                     break;
                 }
 
@@ -287,6 +290,14 @@ namespace Civis.Metropolis.Mod
             }
         }
 
+        public void ArmParcelSlot(ServiceType slot)
+        {
+            _armedParcelSlot = HarmonyShims.NativeToolbarAndParcelShim.IsCivisServiceSlot(slot)
+                ? slot
+                : ServiceType.None;
+            HarmonyShims.NativeToolbarAndParcelShim.SetActiveMilitaryParcelSlot(_armedParcelSlot);
+        }
+
         private void ArmNativeMilitaryParcel(ServiceType slot)
         {
             if (!HarmonyShims.NativeToolbarAndParcelShim.IsCivisServiceSlot(slot))
@@ -297,6 +308,25 @@ namespace Civis.Metropolis.Mod
 
             _armedParcelSlot = slot;
             HarmonyShims.NativeToolbarAndParcelShim.SetActiveMilitaryParcelSlot(slot);
+
+            if (ToolManager._ != null)
+            {
+                try
+                {
+                    ToolManager._.SwitchTool("Lot");
+                    // CloseTools_Postfix runs inside SwitchTool and clears the active slot; re-arm it.
+                    HarmonyShims.NativeToolbarAndParcelShim.SetActiveMilitaryParcelSlot(slot);
+                    SGModAPI.Notify(
+                        "Native parcel armed: " + slot + " (native zoning active; Civis upkeep and Census tracking enabled).",
+                        4f);
+                    return;
+                }
+                catch
+                {
+                    // Fall through to notification below.
+                }
+            }
+
             SGModAPI.Notify(
                 "Native parcel armed: " + slot + ". Use native zoning to place; Civis upkeep and Census tracking are active.",
                 4f);

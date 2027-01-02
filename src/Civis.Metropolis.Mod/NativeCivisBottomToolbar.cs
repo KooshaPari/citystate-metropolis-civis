@@ -95,8 +95,11 @@ namespace Civis.Metropolis.Mod
         private const float CivisZoneButtonWidthPx = 58f;
         // Native SGModUIResources.RowHeight / TextSize (3840x2160 canvas units).
         private const float NativeRowHeightPx = 64f;
+        private const float SubBarRowHeightPx = 48f;
+        private const float SubBarButtonHeightPx = 44f;
+        private const float ZoningStripButtonHeightPx = 48f;
         private const float NativeFontSizePx = 30f;
-        private const float CloneFontSizePx = 24f;
+        private const float CloneFontSizePx = 20f;
         private const float TopButtonRowHeightPx = 64f;
         // Dark slate/navy plate for Civis buttons so off-white labels always read crisply
         // even when a vanilla/mod template button carries a light/white background sprite.
@@ -737,20 +740,12 @@ namespace Civis.Metropolis.Mod
         {
             if (ToolManager._ == null) return;
             ToolManager._.SwitchTool(NativeToolbarAndParcelShim.CivisForcesToolButtonId);
-            SetCivisSubBarActive(true);
-            SelectTab(1);
-            ToolManager._.OpenBottomRight(true);
-            SetCivisSubBarActive(true);
         }
 
         private void SelectGodTopCategory()
         {
             if (ToolManager._ == null) return;
             ToolManager._.SwitchTool(NativeToolbarAndParcelShim.CivisGodToolButtonId);
-            SetCivisSubBarActive(true);
-            SelectTab(2);
-            ToolManager._.OpenBottomRight(true);
-            SetCivisSubBarActive(true);
         }
 
         /// <summary>
@@ -779,7 +774,7 @@ namespace Civis.Metropolis.Mod
                 MilitaryParcelDef def = MilitaryParcels[i];
                 AddClonedButton(_zoningCivisStripGo.transform,
                     "CivisZone_" + def.ShortLabel, def.ShortLabel,
-                    CivisZoneButtonWidthPx, () => SelectMilitaryParcelTool(def));
+                    CivisZoneButtonWidthPx, () => SelectMilitaryParcelTool(def), ZoningStripButtonHeightPx);
             }
             _zoningCivisStripGo.SetActive(false);
             LayoutRebuilder.ForceRebuildLayoutImmediate(_zoningCivisStripGo.GetComponent<RectTransform>());
@@ -1000,16 +995,16 @@ namespace Civis.Metropolis.Mod
             layout.childForceExpandWidth = false;
             layout.childForceExpandHeight = false;
 
-            GameObject tabRow = AddLayoutRow(_civisSubBarGo.transform, "CivisTabs", 30f);
-            _tabParcelsGo = AddClonedButton(tabRow.transform, "CivisTab_Parcels", "Parcels", 78f, () => SelectTab(0));
-            _tabForcesGo = AddClonedButton(tabRow.transform, "CivisTab_Forces", "Forces", 72f, () => SelectTab(1));
-            _tabGodGo = AddClonedButton(tabRow.transform, "CivisTab_God", "God/Map", 92f, () => SelectTab(2));
+            GameObject tabRow = AddLayoutRow(_civisSubBarGo.transform, "CivisTabs", SubBarRowHeightPx);
+            _tabParcelsGo = AddClonedButton(tabRow.transform, "CivisTab_Parcels", "Parcels", 96f, () => SelectTab(0));
+            _tabForcesGo = AddClonedButton(tabRow.transform, "CivisTab_Forces", "Forces", 92f, () => SelectTab(1));
+            _tabGodGo = AddClonedButton(tabRow.transform, "CivisTab_God", "God/Map", 112f, () => SelectTab(2));
 
             // Parcels page: 10 military/logistics parcels in two compact rows inside one tab container.
             _parcelsPageGo = new GameObject("CivisPage_Parcels", typeof(RectTransform), typeof(VerticalLayoutGroup));
             _parcelsPageGo.transform.SetParent(_civisSubBarGo.transform, false);
             RectTransform parcelsRt = _parcelsPageGo.GetComponent<RectTransform>();
-            parcelsRt.sizeDelta = new Vector2(0f, 64f);
+            parcelsRt.sizeDelta = new Vector2(0f, SubBarRowHeightPx * 2f + 4f);
             VerticalLayoutGroup parcelsLayout = _parcelsPageGo.GetComponent<VerticalLayoutGroup>();
             parcelsLayout.spacing = 4f;
             parcelsLayout.childAlignment = TextAnchor.UpperLeft;
@@ -1018,13 +1013,13 @@ namespace Civis.Metropolis.Mod
             parcelsLayout.childForceExpandWidth = false;
             parcelsLayout.childForceExpandHeight = false;
 
-            GameObject parcelRow1 = AddLayoutRow(_parcelsPageGo.transform, "CivisPage_Parcels_Row1", 30f);
-            GameObject parcelRow2 = AddLayoutRow(_parcelsPageGo.transform, "CivisPage_Parcels_Row2", 30f);
+            GameObject parcelRow1 = AddLayoutRow(_parcelsPageGo.transform, "CivisPage_Parcels_Row1", SubBarRowHeightPx);
+            GameObject parcelRow2 = AddLayoutRow(_parcelsPageGo.transform, "CivisPage_Parcels_Row2", SubBarRowHeightPx);
             for (int i = 0; i < MilitaryParcels.Length; i++)
             {
                 MilitaryParcelDef def = MilitaryParcels[i];
                 Transform parent = i < 5 ? parcelRow1.transform : parcelRow2.transform;
-                AddClonedButton(parent, "CivisBtn_" + def.ShortLabel, def.ShortLabel, 66f, () => SelectMilitaryParcelTool(def));
+                AddClonedButton(parent, "CivisBtn_" + def.ShortLabel, def.ShortLabel, 84f, () => SelectMilitaryParcelTool(def));
             }
 
             // Forces page: full combined-arms queue + command + delegation controls. Each
@@ -1032,7 +1027,7 @@ namespace Civis.Metropolis.Mod
             _forcesPageGo = new GameObject("CivisPage_Forces", typeof(RectTransform), typeof(VerticalLayoutGroup));
             _forcesPageGo.transform.SetParent(_civisSubBarGo.transform, false);
             RectTransform forcesRt = _forcesPageGo.GetComponent<RectTransform>();
-            forcesRt.sizeDelta = new Vector2(0f, 90f);
+            forcesRt.sizeDelta = new Vector2(0f, SubBarRowHeightPx * 3f + 8f);
             VerticalLayoutGroup forcesLayout = _forcesPageGo.GetComponent<VerticalLayoutGroup>();
             forcesLayout.spacing = 4f;
             forcesLayout.childAlignment = TextAnchor.UpperLeft;
@@ -1041,51 +1036,70 @@ namespace Civis.Metropolis.Mod
             forcesLayout.childForceExpandWidth = false;
             forcesLayout.childForceExpandHeight = false;
 
-            GameObject forcesRow1 = AddLayoutRow(_forcesPageGo.transform, "CivisPage_Forces_Row1", 30f);
-            AddClonedButton(forcesRow1.transform, "CivisBtn_Inf", "Inf", 46f, () => QueueSpamUnitId("rifle_squad"));
-            AddClonedButton(forcesRow1.transform, "CivisBtn_IFV", "IFV", 46f, () => QueueForcesUnit(CombinedArmsUnitRole.IFV));
-            AddClonedButton(forcesRow1.transform, "CivisBtn_MBT", "MBT", 54f, () => QueueForcesUnit(CombinedArmsUnitRole.MBT));
-            AddClonedButton(forcesRow1.transform, "CivisBtn_Arty", "Arty", 54f, () => QueueForcesUnit(CombinedArmsUnitRole.Artillery));
-            AddClonedButton(forcesRow1.transform, "CivisBtn_Mortar", "Mortar", 66f, () => QueueSpamUnitId("mortar_squad_81mm"));
-            AddClonedButton(forcesRow1.transform, "CivisBtn_MLRS", "MLRS", 56f, () => QueueSpamUnitId("precision_mlrs_himars"));
+            GameObject forcesRow1 = AddLayoutRow(_forcesPageGo.transform, "CivisPage_Forces_Row1", SubBarRowHeightPx);
+            AddClonedButton(forcesRow1.transform, "CivisBtn_Inf", "Inf", 68f, () => QueueSpamUnitId("rifle_squad"));
+            AddClonedButton(forcesRow1.transform, "CivisBtn_IFV", "IFV", 68f, () => QueueForcesUnit(CombinedArmsUnitRole.IFV));
+            AddClonedButton(forcesRow1.transform, "CivisBtn_MBT", "MBT", 68f, () => QueueForcesUnit(CombinedArmsUnitRole.MBT));
+            AddClonedButton(forcesRow1.transform, "CivisBtn_Arty", "Arty", 72f, () => QueueForcesUnit(CombinedArmsUnitRole.Artillery));
+            AddClonedButton(forcesRow1.transform, "CivisBtn_Mortar", "Mortar", 84f, () => QueueSpamUnitId("mortar_squad_81mm"));
+            AddClonedButton(forcesRow1.transform, "CivisBtn_MLRS", "MLRS", 76f, () => QueueSpamUnitId("precision_mlrs_himars"));
 
-            GameObject forcesRow2 = AddLayoutRow(_forcesPageGo.transform, "CivisPage_Forces_Row2", 30f);
-            AddClonedButton(forcesRow2.transform, "CivisBtn_SAM", "SAM", 50f, () => QueueSpamUnitId("sam_site"));
-            AddClonedButton(forcesRow2.transform, "CivisBtn_FPV", "FPV", 46f, () => QueueSpamUnitId("micro_fpv_kamikaze_drone"));
-            AddClonedButton(forcesRow2.transform, "CivisBtn_Recon", "Recon", 58f, () => QueueForcesUnit(CombinedArmsUnitRole.ReconUav));
-            AddClonedButton(forcesRow2.transform, "CivisBtn_Helo", "Helo", 52f, () => QueueSpamUnitId("attack_helicopter"));
-            AddClonedButton(forcesRow2.transform, "CivisBtn_Jet", "Jet", 48f, () => QueueSpamUnitId("jet"));
-            AddClonedButton(forcesRow2.transform, "CivisBtn_Naval", "Naval", 58f, () => QueueSpamUnitId("patrol_boat"));
+            GameObject forcesRow2 = AddLayoutRow(_forcesPageGo.transform, "CivisPage_Forces_Row2", SubBarRowHeightPx);
+            AddClonedButton(forcesRow2.transform, "CivisBtn_SAM", "SAM", 68f, () => QueueSpamUnitId("sam_site"));
+            AddClonedButton(forcesRow2.transform, "CivisBtn_FPV", "FPV", 68f, () => QueueSpamUnitId("micro_fpv_kamikaze_drone"));
+            AddClonedButton(forcesRow2.transform, "CivisBtn_Recon", "Recon", 76f, () => QueueForcesUnit(CombinedArmsUnitRole.ReconUav));
+            AddClonedButton(forcesRow2.transform, "CivisBtn_Helo", "Helo", 72f, () => QueueSpamUnitId("attack_helicopter"));
+            AddClonedButton(forcesRow2.transform, "CivisBtn_Jet", "Jet", 64f, () => QueueSpamUnitId("jet"));
+            AddClonedButton(forcesRow2.transform, "CivisBtn_Naval", "Naval", 76f, () => QueueSpamUnitId("patrol_boat"));
 
-            GameObject forcesRow3 = AddLayoutRow(_forcesPageGo.transform, "CivisPage_Forces_Row3", 30f);
-            AddClonedButton(forcesRow3.transform, "CivisBtn_Spam", "UnitSpam", 84f, QueueForcesSpam);
-            AddClonedButton(forcesRow3.transform, "CivisBtn_Rally", "Rally", 58f,
+            DelegationMask initialDeleg = ResolveCurrentDelegation();
+            AiDifficultyTier initialDiff = ResolveCurrentDifficulty();
+            GameObject forcesRow3 = AddLayoutRow(_forcesPageGo.transform, "CivisPage_Forces_Row3", SubBarRowHeightPx);
+            AddClonedButton(forcesRow3.transform, "CivisBtn_Spam", "UnitSpam", 104f, QueueForcesSpam);
+            AddClonedButton(forcesRow3.transform, "CivisBtn_Rally", "Rally", 76f,
                 () => { if (_mod.GodTool != null) { _mod.GodTool.Mode = CivisMapToolMode.CommandTroops; SGModAPI.OpenTool(_mod.GodTool); } });
-            AddClonedButton(forcesRow3.transform, "CivisBtn_Order", "Order:Army", 84f,
+            AddClonedButton(forcesRow3.transform, "CivisBtn_Order", "Order:Army", 112f,
                 () => SGModAPI.Notify("Command mode: LMB/box select, RMB move, A+RMB attack-move.", 3f));
-            AddClonedButton(forcesRow3.transform, "CivisBtn_Deleg", "Deleg:Manual", 108f, CycleDelegationMask);
-            AddClonedButton(forcesRow3.transform, "CivisBtn_Diff", "AI:Standard", 112f, CycleDifficultyTier);
+            AddClonedButton(forcesRow3.transform, "CivisBtn_Deleg", "Deleg:" + initialDeleg, 168f, CycleDelegationMask);
+            AddClonedButton(forcesRow3.transform, "CivisBtn_Diff", "AI:" + initialDiff, 172f, CycleDifficultyTier);
 
-            // God/Map page: territory overlay and sandbox shortcuts.
-            _godPageGo = AddLayoutRow(_civisSubBarGo.transform, "CivisPage_God", 30f);
-            AddClonedButton(_godPageGo.transform, "CivisBtn_Overlay", "Overlay", 72f, () => _mod.ToggleTerritoryOverlay());
-            AddClonedButton(_godPageGo.transform, "CivisBtn_Diplomacy", "Diplomacy", 86f, () => _mod.ToggleDiplomacyDrawer());
-            AddClonedButton(_godPageGo.transform, "CivisBtn_Sandbox", "Sandbox", 76f, () => _mod.ToggleCivisTool());
-            AddClonedButton(_godPageGo.transform, "CivisBtn_Inspect", "Inspect", 70f, () => SetGodToolMode(CivisMapToolMode.Inspect));
-            AddClonedButton(_godPageGo.transform, "CivisBtn_Paint", "Paint", 64f, () => SetGodToolMode(CivisMapToolMode.PaintTile));
-            AddClonedButton(_godPageGo.transform, "CivisBtn_ClaimTile", "Claim Tile ($)", 112f, () => SetGodToolMode(CivisMapToolMode.ClaimTile));
-            AddClonedButton(_godPageGo.transform, "CivisBtn_MapPolitical", "Political", 76f, () => _mod.SetMapMode(CivisMapMode.Political));
-            AddClonedButton(_godPageGo.transform, "CivisBtn_MapDiplomacy", "Diplomacy", 86f, () => _mod.SetMapMode(CivisMapMode.DiplomaticStance));
-            AddClonedButton(_godPageGo.transform, "CivisBtn_MapClaims", "Claims", 66f, () => _mod.SetMapMode(CivisMapMode.BorderFrictionAndClaims));
-            AddClonedButton(_godPageGo.transform, "CivisBtn_MapOff", "Off", 48f, () => _mod.SetMapMode(CivisMapMode.Off));
-            AddClonedButton(_godPageGo.transform, "CivisBtn_PolityPicker", "Polity", 108f, CyclePolityPicker);
-            AddClonedButton(_godPageGo.transform, "CivisBtn_WhisperWar", "Whisper War", 98f, WhisperWar);
-            AddClonedButton(_godPageGo.transform, "CivisBtn_ForcePeace", "Force Peace", 98f, ForcePeace);
-            AddClonedButton(_godPageGo.transform, "CivisBtn_Rebellion", "Rebellion", 86f, TriggerRebellion);
-            AddClonedButton(_godPageGo.transform, "CivisBtn_Borders", "Borders", 70f, CycleBorders);
-            AddClonedButton(_godPageGo.transform, "CivisBtn_AiAutonomy", "AI: ON", 66f, ToggleAiAutonomy);
-            AddClonedButton(_godPageGo.transform, "CivisBtn_Wcon", "WCON: Free", 98f, CycleWcon);
+            // God/Map page: territory overlay, map modes, and sandbox interventions split into 3 rows.
+            _godPageGo = new GameObject("CivisPage_God", typeof(RectTransform), typeof(VerticalLayoutGroup));
+            _godPageGo.transform.SetParent(_civisSubBarGo.transform, false);
+            RectTransform godRt = _godPageGo.GetComponent<RectTransform>();
+            godRt.sizeDelta = new Vector2(0f, SubBarRowHeightPx * 3f + 8f);
+            VerticalLayoutGroup godLayout = _godPageGo.GetComponent<VerticalLayoutGroup>();
+            godLayout.spacing = 4f;
+            godLayout.childAlignment = TextAnchor.UpperLeft;
+            godLayout.childControlWidth = false;
+            godLayout.childControlHeight = false;
+            godLayout.childForceExpandWidth = false;
+            godLayout.childForceExpandHeight = false;
 
+            GameObject godRow1 = AddLayoutRow(_godPageGo.transform, "CivisPage_God_Row1", SubBarRowHeightPx);
+            AddClonedButton(godRow1.transform, "CivisBtn_Overlay", "Overlay", 96f, () => _mod.ToggleTerritoryOverlay());
+            AddClonedButton(godRow1.transform, "CivisBtn_Diplomacy", "Diplo Panel", 124f, () => _mod.ToggleDiplomacyDrawer());
+            AddClonedButton(godRow1.transform, "CivisBtn_Sandbox", "Sandbox", 104f, () => _mod.ToggleCivisTool());
+            AddClonedButton(godRow1.transform, "CivisBtn_Inspect", "Inspect", 96f, () => SetGodToolMode(CivisMapToolMode.Inspect));
+            AddClonedButton(godRow1.transform, "CivisBtn_Paint", "Paint", 84f, () => SetGodToolMode(CivisMapToolMode.PaintTile));
+            AddClonedButton(godRow1.transform, "CivisBtn_ClaimTile", "Claim Tile ($)", 148f, () => SetGodToolMode(CivisMapToolMode.ClaimTile));
+
+            GameObject godRow2 = AddLayoutRow(_godPageGo.transform, "CivisPage_God_Row2", SubBarRowHeightPx);
+            AddClonedButton(godRow2.transform, "CivisBtn_MapPolitical", "Political", 104f, () => _mod.SetMapMode(CivisMapMode.Political));
+            AddClonedButton(godRow2.transform, "CivisBtn_MapDiplomacy", "Diplo Map", 116f, () => _mod.SetMapMode(CivisMapMode.DiplomaticStance));
+            AddClonedButton(godRow2.transform, "CivisBtn_MapClaims", "Claims", 92f, () => _mod.SetMapMode(CivisMapMode.BorderFrictionAndClaims));
+            AddClonedButton(godRow2.transform, "CivisBtn_MapOff", "Off", 64f, () => _mod.SetMapMode(CivisMapMode.Off));
+            AddClonedButton(godRow2.transform, "CivisBtn_PolityPicker", "Polity", 124f, CyclePolityPicker);
+
+            GameObject godRow3 = AddLayoutRow(_godPageGo.transform, "CivisPage_God_Row3", SubBarRowHeightPx);
+            AddClonedButton(godRow3.transform, "CivisBtn_WhisperWar", "Whisper War", 132f, WhisperWar);
+            AddClonedButton(godRow3.transform, "CivisBtn_ForcePeace", "Force Peace", 128f, ForcePeace);
+            AddClonedButton(godRow3.transform, "CivisBtn_Rebellion", "Rebellion", 112f, TriggerRebellion);
+            AddClonedButton(godRow3.transform, "CivisBtn_Borders", "Borders:Strict", 148f, CycleBorders);
+            AddClonedButton(godRow3.transform, "CivisBtn_AiAutonomy", "AI: ON", 92f, ToggleAiAutonomy);
+            AddClonedButton(godRow3.transform, "CivisBtn_Wcon", "WCON: Free", 124f, CycleWcon);
+
+            RefreshDynamicLabels();
             SelectTab(0);
             _civisSubBarGo.SetActive(false);
             LayoutRebuilder.ForceRebuildLayoutImmediate(_civisSubBarGo.GetComponent<RectTransform>());
@@ -1108,7 +1122,7 @@ namespace Civis.Metropolis.Mod
             return row;
         }
 
-        private GameObject AddClonedButton(Transform parent, string name, string label, float width, Action onClick)
+        private GameObject AddClonedButton(Transform parent, string name, string label, float width, Action onClick, float height = SubBarButtonHeightPx)
         {
             GameObject go = _templateButtonGo != null
                 ? UnityEngine.Object.Instantiate(_templateButtonGo, parent, false)
@@ -1121,7 +1135,7 @@ namespace Civis.Metropolis.Mod
             rt.anchorMin = new Vector2(0f, 1f);
             rt.anchorMax = new Vector2(0f, 1f);
             rt.localScale = Vector3.one;
-            rt.sizeDelta = new Vector2(width, 28f);
+            rt.sizeDelta = new Vector2(width, height);
             rt.anchoredPosition = Vector2.zero;
 
             Button btn = go.GetComponent<Button>();
@@ -1184,7 +1198,10 @@ namespace Civis.Metropolis.Mod
             tmp.fontSize = CloneFontSizePx;
             tmp.alignment = TextAlignmentOptions.Center;
             tmp.color = CivisTextColor;
-            tmp.enableAutoSizing = false;
+            tmp.enableAutoSizing = true;
+            tmp.fontSizeMin = 11f;
+            tmp.fontSizeMax = 20f;
+            tmp.overflowMode = TextOverflowModes.Ellipsis;
             tmp.raycastTarget = false;
             return go;
         }
@@ -1194,6 +1211,7 @@ namespace Civis.Metropolis.Mod
             if (_parcelsPageGo != null) _parcelsPageGo.SetActive(index == 0);
             if (_forcesPageGo != null) _forcesPageGo.SetActive(index == 1);
             if (_godPageGo != null) _godPageGo.SetActive(index == 2);
+            RefreshDynamicLabels();
 
             Button selected = index == 0 ? _tabParcelsGo?.GetComponent<Button>()
                 : index == 1 ? _tabForcesGo?.GetComponent<Button>()
@@ -1263,7 +1281,7 @@ namespace Civis.Metropolis.Mod
                 default: next = DelegationMask.Manual; break;
             }
             settings.Delegation = next;
-            RefreshDelegationLabels(next, settings.DifficultyTier);
+            RefreshDynamicLabels();
             SGModAPI.Notify("Delegation: " + next, 2.5f);
         }
 
@@ -1282,32 +1300,79 @@ namespace Civis.Metropolis.Mod
                     ? AiDifficultyTier.GrandCommander
                     : AiDifficultyTier.Standard;
             settings.DifficultyTier = next;
-            RefreshDelegationLabels(settings.Delegation, next);
+            RefreshDynamicLabels();
             SGModAPI.Notify("AI difficulty: " + next, 2.5f);
         }
 
-        private void RefreshDelegationLabels(DelegationMask mask, AiDifficultyTier tier)
+        private DelegationMask ResolveCurrentDelegation()
         {
-            SetButtonLabel("CivisBtn_Deleg", "Deleg:" + mask);
-            SetButtonLabel("CivisBtn_Diff", "AI:" + tier);
+            return _mod.Controller != null && _mod.Controller.SandboxSettings != null
+                ? _mod.Controller.SandboxSettings.Delegation
+                : DelegationMask.Manual;
+        }
+
+        private AiDifficultyTier ResolveCurrentDifficulty()
+        {
+            if (_mod.Controller != null && _mod.Controller.SandboxSettings != null)
+            {
+                return _mod.Controller.SandboxSettings.DifficultyTier;
+            }
+            if (_mod.Settings != null && Enum.IsDefined(typeof(AiDifficultyTier), _mod.Settings.aiDifficultyTier))
+            {
+                return (AiDifficultyTier)_mod.Settings.aiDifficultyTier;
+            }
+            return AiDifficultyTier.Tactical;
+        }
+
+        private static string FormatEnforcementShort(TerritoryEnforcementMode mode)
+        {
+            switch (mode)
+            {
+                case TerritoryEnforcementMode.WarnAndFriction: return "Warn";
+                case TerritoryEnforcementMode.GodBypass: return "Bypass";
+                default: return "Strict";
+            }
+        }
+
+        private void RefreshDynamicLabels()
+        {
+            SetButtonLabel("CivisBtn_Deleg", "Deleg:" + ResolveCurrentDelegation());
+            SetButtonLabel("CivisBtn_Diff", "AI:" + ResolveCurrentDifficulty());
+
+            if (_mod.Controller != null && _mod.Controller.IsInitialized && _mod.Controller.SandboxSettings != null)
+            {
+                GodSandboxSettings sandbox = _mod.Controller.SandboxSettings;
+                SetButtonLabel("CivisBtn_Borders", "Borders:" + FormatEnforcementShort(sandbox.TerritoryEnforcement));
+                SetButtonLabel("CivisBtn_AiAutonomy", "AI: " + (sandbox.AiAutonomyEnabled ? "ON" : "OFF"));
+            }
+            else if (_mod.Settings != null)
+            {
+                TerritoryEnforcementMode defEnf = Enum.IsDefined(typeof(TerritoryEnforcementMode), _mod.Settings.defaultTerritoryEnforcement)
+                    ? (TerritoryEnforcementMode)_mod.Settings.defaultTerritoryEnforcement
+                    : TerritoryEnforcementMode.StrictBlock;
+                SetButtonLabel("CivisBtn_Borders", "Borders:" + FormatEnforcementShort(defEnf));
+                SetButtonLabel("CivisBtn_AiAutonomy", "AI: " + (_mod.Settings.aiAutonomyEnabled ? "ON" : "OFF"));
+            }
+
+            if (_mod.WarfareBridge != null)
+            {
+                SetButtonLabel("CivisBtn_Wcon", "WCON: " + FormatWconLabel(_mod.WarfareBridge.GetPlayerWcon()));
+            }
+
+            if (_mod.GodTool != null)
+            {
+                uint pid = _mod.GodTool.SelectedPolityId;
+                string label = pid == LivingWorldController.NeutralOwnerId
+                    ? "Polity:Neut"
+                    : ("Polity:#" + pid.ToString(CultureInfo.InvariantCulture));
+                SetButtonLabel("CivisBtn_PolityPicker", label);
+            }
         }
 
         private void SetButtonLabel(string buttonName, string label)
         {
-            if (_forcesPageGo == null)
-            {
-                return;
-            }
-
-            Transform found = _forcesPageGo.transform.Find(buttonName);
-            if (found == null && _forcesPageGo.transform.childCount > 0)
-            {
-                // Buttons live in layout rows; search one level down.
-                for (int i = 0; i < _forcesPageGo.transform.childCount && found == null; i++)
-                {
-                    found = _forcesPageGo.transform.GetChild(i).Find(buttonName);
-                }
-            }
+            Transform found = FindButtonInPage(_forcesPageGo, buttonName)
+                ?? FindButtonInPage(_godPageGo, buttonName);
             if (found != null)
             {
                 TextMeshProUGUI tmp = found.GetComponentInChildren<TextMeshProUGUI>(true);
@@ -1316,6 +1381,31 @@ namespace Civis.Metropolis.Mod
                     tmp.text = label;
                 }
             }
+        }
+
+        private static Transform FindButtonInPage(GameObject pageGo, string buttonName)
+        {
+            if (pageGo == null)
+            {
+                return null;
+            }
+
+            Transform found = pageGo.transform.Find(buttonName);
+            if (found != null)
+            {
+                return found;
+            }
+
+            for (int i = 0; i < pageGo.transform.childCount; i++)
+            {
+                found = pageGo.transform.GetChild(i).Find(buttonName);
+                if (found != null)
+                {
+                    return found;
+                }
+            }
+
+            return null;
         }
 
         private readonly List<uint> _polityOptionIds = new List<uint>();
@@ -1337,6 +1427,7 @@ namespace Civis.Metropolis.Mod
 
             int current = _polityOptionIds.IndexOf(_mod.GodTool.SelectedPolityId);
             _mod.GodTool.SelectedPolityId = _polityOptionIds[(current + 1) % _polityOptionIds.Count];
+            RefreshDynamicLabels();
             SGModAPI.Notify("Paint Polity: " + _mod.GodTool.SelectedPolityId, 2f);
         }
 
@@ -1475,6 +1566,7 @@ namespace Civis.Metropolis.Mod
                 return;
             }
             WeaponsControlOrder next = _mod.WarfareBridge.CyclePlayerWcon();
+            RefreshDynamicLabels();
             SGModAPI.Notify("Civis WCON: " + FormatWconLabel(next), 2.5f);
         }
 
@@ -1491,6 +1583,7 @@ namespace Civis.Metropolis.Mod
                     ? TerritoryEnforcementMode.GodBypass
                     : TerritoryEnforcementMode.StrictBlock;
             _mod.SetTerritoryEnforcement(next);
+            RefreshDynamicLabels();
         }
 
         private void ToggleAiAutonomy()
@@ -1502,6 +1595,7 @@ namespace Civis.Metropolis.Mod
             GodSandboxSettings updated = _mod.Controller.SandboxSettings.Clone();
             updated.AiAutonomyEnabled = !updated.AiAutonomyEnabled;
             _mod.Controller.ApplySandboxSettings(updated);
+            RefreshDynamicLabels();
             SGModAPI.Notify("Civis AI Autonomy: " + (updated.AiAutonomyEnabled ? "ON" : "OFF"), 2.5f);
         }
 
@@ -1541,6 +1635,8 @@ namespace Civis.Metropolis.Mod
                 if (ToolManager._ != null)
                 {
                     ToolManager._.SwitchTool("Lot");
+                    // CloseTools_Postfix runs inside SwitchTool and clears _activeParcelSlot; restore it.
+                    _activeParcelSlot = def.Slot;
                     NativeToolbarAndParcelShim.SetActiveMilitaryParcelSlot(def.Slot);
                     SGModAPI.Notify("Civis Parcel Ready: " + def.DisplayName + " (native zoning armed)", 3f);
                     return;
@@ -1554,6 +1650,7 @@ namespace Civis.Metropolis.Mod
             if (_mod.GodTool != null)
             {
                 _mod.GodTool.SelectedFacilityId = def.StructureId;
+                _mod.GodTool.ArmParcelSlot(def.Slot);
                 _mod.GodTool.Mode = CivisMapToolMode.BuildNativeParcel;
                 SGModAPI.OpenTool(_mod.GodTool);
                 SGModAPI.Notify("Civis Parcel Ready: " + def.DisplayName + " (fallback Civis tool)", 3f);

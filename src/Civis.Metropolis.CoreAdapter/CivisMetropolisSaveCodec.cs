@@ -283,49 +283,67 @@ namespace Civis.Metropolis.CoreAdapter
                     {
                         int fCount = tandem.Facilities != null ? tandem.Facilities.Count : 0;
                         ts.WriteInt32("facility_count", fCount);
-                        for (int i = 0; i < fCount; i++)
-                        {
-                            TandemFacilityRecord f = tandem.Facilities[i];
-                            if (f == null) continue;
-                            ts.WriteBlock("f_" + i.ToString(CultureInfo.InvariantCulture), fb =>
+                        WriteChunkedBlocks(
+                            ts,
+                            "facility_chunk_count",
+                            "f_c_",
+                            "f_",
+                            fCount,
+                            (writer, key, i) =>
                             {
-                                fb.WriteUInt32("site_id", f.SiteId);
-                                fb.WriteUInt32("polity_id", f.PolityId);
-                                fb.WriteString("structure_id", f.StructureId ?? string.Empty);
-                                fb.WriteString("display_name", f.DisplayName ?? string.Empty);
-                                fb.WriteInt32("tx", f.TileX);
-                                fb.WriteInt32("ty", f.TileY);
-                                fb.WriteBool("is_coastal", f.IsCoastal);
-                                fb.WriteInt32("build_days_rem", f.ConstructionDaysRemaining);
-                                fb.WriteUInt32("primary_depot", f.PrimarySupplyDepotSiteId);
+                                TandemFacilityRecord f = tandem.Facilities[i];
+                                if (f == null) return;
+                                writer.WriteBlock(key, fb =>
+                                {
+                                    fb.WriteUInt32("site_id", f.SiteId);
+                                    fb.WriteUInt32("polity_id", f.PolityId);
+                                    fb.WriteString("structure_id", f.StructureId ?? string.Empty);
+                                    fb.WriteString("display_name", f.DisplayName ?? string.Empty);
+                                    fb.WriteInt32("tx", f.TileX);
+                                    fb.WriteInt32("ty", f.TileY);
+                                    fb.WriteBool("is_coastal", f.IsCoastal);
+                                    fb.WriteInt32("build_days_rem", f.ConstructionDaysRemaining);
+                                    fb.WriteUInt32("primary_depot", f.PrimarySupplyDepotSiteId);
+                                });
                             });
-                        }
 
                         var tierKeys = tandem.PolityTechTiers != null ? new List<uint>(tandem.PolityTechTiers.Keys) : new List<uint>();
                         tierKeys.Sort();
                         ts.WriteInt32("tier_count", tierKeys.Count);
-                        for (int i = 0; i < tierKeys.Count; i++)
-                        {
-                            uint pid = tierKeys[i];
-                            ts.WriteBlock("t_" + i.ToString(CultureInfo.InvariantCulture), tb =>
+                        WriteChunkedBlocks(
+                            ts,
+                            "tier_chunk_count",
+                            "t_c_",
+                            "t_",
+                            tierKeys.Count,
+                            (writer, key, i) =>
                             {
-                                tb.WriteUInt32("pid", pid);
-                                tb.WriteInt32("tier", tandem.PolityTechTiers[pid]);
+                                uint pid = tierKeys[i];
+                                writer.WriteBlock(key, tb =>
+                                {
+                                    tb.WriteUInt32("pid", pid);
+                                    tb.WriteInt32("tier", tandem.PolityTechTiers[pid]);
+                                });
                             });
-                        }
 
                         var wconKeys = tandem.PolityWcon != null ? new List<uint>(tandem.PolityWcon.Keys) : new List<uint>();
                         wconKeys.Sort();
                         ts.WriteInt32("wcon_count", wconKeys.Count);
-                        for (int i = 0; i < wconKeys.Count; i++)
-                        {
-                            uint pid = wconKeys[i];
-                            ts.WriteBlock("w_" + i.ToString(CultureInfo.InvariantCulture), wb =>
+                        WriteChunkedBlocks(
+                            ts,
+                            "wcon_chunk_count",
+                            "w_c_",
+                            "w_",
+                            wconKeys.Count,
+                            (writer, key, i) =>
                             {
-                                wb.WriteUInt32("pid", pid);
-                                wb.WriteInt32("wcon", tandem.PolityWcon[pid]);
+                                uint pid = wconKeys[i];
+                                writer.WriteBlock(key, wb =>
+                                {
+                                    wb.WriteUInt32("pid", pid);
+                                    wb.WriteInt32("wcon", tandem.PolityWcon[pid]);
+                                });
                             });
-                        }
 
                         // v0.8.1: stored in tandem_state because god_sandbox is validated
                         // against the pinned Wsii.Civis.Core strict known-key set.
@@ -895,51 +913,77 @@ namespace Civis.Metropolis.CoreAdapter
                     if (header.Contains("tandem_state") && header.TryGetBlock("tandem_state", out KeyedBlockReader ts))
                     {
                         int fCount = ts.GetInt32("facility_count", 0);
-                        for (int i = 0; i < fCount; i++)
+                        int fChunkCount = ts.GetInt32("facility_chunk_count", 0);
+                        if (fChunkCount > 0)
                         {
-                            string fk = "f_" + i.ToString(CultureInfo.InvariantCulture);
-                            if (ts.Contains(fk) && ts.TryGetBlock(fk, out KeyedBlockReader fb))
+                            for (int chunk = 0; chunk < fChunkCount; chunk++)
                             {
-                                restoredTandem.Facilities.Add(new TandemFacilityRecord
+                                string ck = "f_c_" + chunk.ToString(CultureInfo.InvariantCulture);
+                                if (!ts.TryGetBlock(ck, out KeyedBlockReader chunkBlock)) continue;
+                                int start = chunkBlock.GetInt32("start", chunk * MaxSettlementEntriesPerChunk);
+                                int count = chunkBlock.GetInt32("count", 0);
+                                int end = Math.Min(fCount, start + Math.Max(count, 0));
+                                for (int i = Math.Max(0, start); i < end; i++)
                                 {
-                                    SiteId = fb.GetUInt32("site_id", 0u),
-                                    PolityId = fb.GetUInt32("polity_id", 0u),
-                                    StructureId = fb.GetString("structure_id", string.Empty),
-                                    DisplayName = fb.GetString("display_name", string.Empty),
-                                    TileX = fb.GetInt32("tx", 0),
-                                    TileY = fb.GetInt32("ty", 0),
-                                    IsCoastal = fb.GetBool("is_coastal", false),
-                                    ConstructionDaysRemaining = fb.GetInt32("build_days_rem", 0),
-                                    PrimarySupplyDepotSiteId = fb.GetUInt32("primary_depot", 0u)
-                                });
+                                    RestoreTandemFacility(chunkBlock, i, restoredTandem);
+                                }
+                            }
+                        }
+                        else
+                        {
+                            for (int i = 0; i < fCount; i++)
+                            {
+                                RestoreTandemFacility(ts, i, restoredTandem);
                             }
                         }
 
                         int tCount = ts.GetInt32("tier_count", 0);
-                        for (int i = 0; i < tCount; i++)
+                        int tChunkCount = ts.GetInt32("tier_chunk_count", 0);
+                        if (tChunkCount > 0)
                         {
-                            string tk = "t_" + i.ToString(CultureInfo.InvariantCulture);
-                            if (ts.Contains(tk) && ts.TryGetBlock(tk, out KeyedBlockReader tb))
+                            for (int chunk = 0; chunk < tChunkCount; chunk++)
                             {
-                                uint pid = tb.GetUInt32("pid", 0u);
-                                if (pid != 0u)
+                                string ck = "t_c_" + chunk.ToString(CultureInfo.InvariantCulture);
+                                if (!ts.TryGetBlock(ck, out KeyedBlockReader chunkBlock)) continue;
+                                int start = chunkBlock.GetInt32("start", chunk * MaxSettlementEntriesPerChunk);
+                                int count = chunkBlock.GetInt32("count", 0);
+                                int end = Math.Min(tCount, start + Math.Max(count, 0));
+                                for (int i = Math.Max(0, start); i < end; i++)
                                 {
-                                    restoredTandem.PolityTechTiers[pid] = tb.GetInt32("tier", 1);
+                                    RestoreTandemTier(chunkBlock, i, restoredTandem);
                                 }
+                            }
+                        }
+                        else
+                        {
+                            for (int i = 0; i < tCount; i++)
+                            {
+                                RestoreTandemTier(ts, i, restoredTandem);
                             }
                         }
 
                         int wCount = ts.GetInt32("wcon_count", 0);
-                        for (int i = 0; i < wCount; i++)
+                        int wChunkCount = ts.GetInt32("wcon_chunk_count", 0);
+                        if (wChunkCount > 0)
                         {
-                            string wk = "w_" + i.ToString(CultureInfo.InvariantCulture);
-                            if (ts.Contains(wk) && ts.TryGetBlock(wk, out KeyedBlockReader wb))
+                            for (int chunk = 0; chunk < wChunkCount; chunk++)
                             {
-                                uint pid = wb.GetUInt32("pid", 0u);
-                                if (pid != 0u)
+                                string ck = "w_c_" + chunk.ToString(CultureInfo.InvariantCulture);
+                                if (!ts.TryGetBlock(ck, out KeyedBlockReader chunkBlock)) continue;
+                                int start = chunkBlock.GetInt32("start", chunk * MaxSettlementEntriesPerChunk);
+                                int count = chunkBlock.GetInt32("count", 0);
+                                int end = Math.Min(wCount, start + Math.Max(count, 0));
+                                for (int i = Math.Max(0, start); i < end; i++)
                                 {
-                                    restoredTandem.PolityWcon[pid] = wb.GetInt32("wcon", 0);
+                                    RestoreTandemWcon(chunkBlock, i, restoredTandem);
                                 }
+                            }
+                        }
+                        else
+                        {
+                            for (int i = 0; i < wCount; i++)
+                            {
+                                RestoreTandemWcon(ts, i, restoredTandem);
                             }
                         }
 
@@ -1111,6 +1155,46 @@ namespace Civis.Metropolis.CoreAdapter
             {
                 KeyedCodec.StrictTagMismatch = prevTagStrict;
                 KeyedCodec.StrictUnknownKeys = prevUnknownStrict;
+            }
+        }
+
+        private static void RestoreTandemFacility(KeyedBlockReader block, int index, TandemPersistenceState restoredTandem)
+        {
+            string fk = "f_" + index.ToString(CultureInfo.InvariantCulture);
+            if (!block.Contains(fk) || !block.TryGetBlock(fk, out KeyedBlockReader fb)) return;
+            restoredTandem.Facilities.Add(new TandemFacilityRecord
+            {
+                SiteId = fb.GetUInt32("site_id", 0u),
+                PolityId = fb.GetUInt32("polity_id", 0u),
+                StructureId = fb.GetString("structure_id", string.Empty),
+                DisplayName = fb.GetString("display_name", string.Empty),
+                TileX = fb.GetInt32("tx", 0),
+                TileY = fb.GetInt32("ty", 0),
+                IsCoastal = fb.GetBool("is_coastal", false),
+                ConstructionDaysRemaining = fb.GetInt32("build_days_rem", 0),
+                PrimarySupplyDepotSiteId = fb.GetUInt32("primary_depot", 0u)
+            });
+        }
+
+        private static void RestoreTandemTier(KeyedBlockReader block, int index, TandemPersistenceState restoredTandem)
+        {
+            string tk = "t_" + index.ToString(CultureInfo.InvariantCulture);
+            if (!block.Contains(tk) || !block.TryGetBlock(tk, out KeyedBlockReader tb)) return;
+            uint pid = tb.GetUInt32("pid", 0u);
+            if (pid != 0u)
+            {
+                restoredTandem.PolityTechTiers[pid] = tb.GetInt32("tier", 1);
+            }
+        }
+
+        private static void RestoreTandemWcon(KeyedBlockReader block, int index, TandemPersistenceState restoredTandem)
+        {
+            string wk = "w_" + index.ToString(CultureInfo.InvariantCulture);
+            if (!block.Contains(wk) || !block.TryGetBlock(wk, out KeyedBlockReader wb)) return;
+            uint pid = wb.GetUInt32("pid", 0u);
+            if (pid != 0u)
+            {
+                restoredTandem.PolityWcon[pid] = wb.GetInt32("wcon", 0);
             }
         }
 

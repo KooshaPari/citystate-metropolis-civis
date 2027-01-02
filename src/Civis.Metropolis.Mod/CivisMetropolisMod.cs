@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -217,7 +217,6 @@ namespace Civis.Metropolis.Mod
                 GodTool.enabled = false;
                 _sceneHost.AddComponent<CivisHotkeyController>();
 
-                DockedToolbar = new DockedCivisToolbarUI(this);
                 DiplomacyDrawer = new DockedDiplomacyDrawerUI(this);
                 SettlementBuilder = new AiSettlementBuilder(this);
                 UrbanPlanBridge = new CitystateUrbanPlanBridge(this);
@@ -328,7 +327,7 @@ namespace Civis.Metropolis.Mod
                 var initialSettings = new GodSandboxSettings
                 {
                     AiAutonomyEnabled = _settings.aiAutonomyEnabled,
-                    AggressionLevel = Mathf.Clamp((_settings.warfareAggressionPct * 25) / 100, 0, 100),
+                    AggressionLevel = Mathf.Clamp((_settings.warfareAggressionPct * 50) / 100, 0, 100),
                     DifficultyTier = (AiDifficultyTier)_settings.aiDifficultyTier,
                     AiExpansionCadenceDays = _settings.aiExpansionCadenceDays,
                     OverlayVisible = _settings != null ? _settings.defaultOverlayVisible : true,
@@ -571,7 +570,7 @@ namespace Civis.Metropolis.Mod
             string commitSha = GetAssemblyMetadata("CivisModCommitSha", "dev-local");
             string selfCheckStatus = _selfCheckReport != null ? _selfCheckReport.SummaryLine : "NOT RUN";
             string packSummary = _activePack != null
-                ? (_activePack.PackId + " (" + _activePack.DisplayName + ") â€” "
+                ? (_activePack.PackId + " (" + _activePack.DisplayName + ") — "
                     + _activePack.Units.Count + " units, "
                     + _activePack.PolityArchetypes.Count + " polity archetypes"
                     + (_activePack.OverrideApplied ? ", override=" + _activePack.OverridePackId : string.Empty))
@@ -580,11 +579,12 @@ namespace Civis.Metropolis.Mod
                 ? _liveBounds.FormatSummary()
                 : "No city loaded yet (discovered live on OnCityReady)";
 
-            ui.AddHeader("Civis Metropolis â€” M1.5 Status & Health");
+            ui.AddHeader("Civis Metropolis — M1.5 Status & Health");
             ui.AddText("Mod Version: v" + ModVersion + "  |  Commit: " + commitSha);
             ui.AddText("Pinned Core: Wsii.Civis.Core @ " + CoreSelfCheck.PinnedCoreShortSha + " (netstandard2.1)");
             ui.AddText("CoreSelfCheck: " + selfCheckStatus);
             ui.AddText("Territory Gate Harmony Shims: " + TerritoryBuildGateShim.StatusSummary);
+            ui.AddText("Native Toolbar Harmony Shims: " + NativeToolbarAndParcelShim.StatusSummary);
             ui.AddText("Active Data Pack: " + packSummary);
             string catalogSummary = _baseCatalog != null
                 ? (_baseCatalog.Structures.Count + " functional facilities (schema v" + _baseCatalog.SchemaVersion + ")")
@@ -622,7 +622,7 @@ namespace Civis.Metropolis.Mod
                 if (Controller != null && Controller.IsInitialized)
                 {
                     var next = Controller.SandboxSettings.Clone();
-                    next.AggressionLevel = Mathf.Clamp((_settings.warfareAggressionPct * 25) / 100, 0, 100);
+                    next.AggressionLevel = Mathf.Clamp((_settings.warfareAggressionPct * 50) / 100, 0, 100);
                     Controller.ApplySandboxSettings(next);
                 }
             }, wholeNumbers: true);

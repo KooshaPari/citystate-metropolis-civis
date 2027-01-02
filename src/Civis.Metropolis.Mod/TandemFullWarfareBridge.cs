@@ -24,29 +24,36 @@ namespace Civis.Metropolis.Mod
     {
         private const string LogPrefix = "[CivisMetropolis] ";
         private const int MaxInstancedBucket = 256;
-        private const long CmPerTile = 16384L;
+        private const long CmPerTile = 1638L;
+
+        private struct PendingSpawnEntry
+        {
+            public ProducedBatchEvent Batch;
+            public int RemainingQty;
+            public bool BatchCounted;
+        }
 
         private readonly CivisMetropolisMod _mod;
 
-        private readonly BorderCheckpointTollEngine _tolls = new BorderCheckpointTollEngine();
-        private readonly LivingPatrolEngine _patrols = new LivingPatrolEngine();
-        private readonly LayeredIadsEngine _iads = new LayeredIadsEngine();
-        private readonly FireSupportEngine _fireSupport = new FireSupportEngine();
+        private BorderCheckpointTollEngine _tolls = new BorderCheckpointTollEngine();
+        private LivingPatrolEngine _patrols = new LivingPatrolEngine();
+        private LayeredIadsEngine _iads = new LayeredIadsEngine();
+        private FireSupportEngine _fireSupport = new FireSupportEngine();
         private readonly DelegatoryBotCoordinator _bots;
         private readonly DirectControlAuthority _controlAuthority = new DirectControlAuthority();
-        private readonly WorldBoxTraitsOverlay _traitsOverlay = new WorldBoxTraitsOverlay();
-        private readonly CivicStrainEngine _strainEngine = new CivicStrainEngine();
+        private WorldBoxTraitsOverlay _traitsOverlay = new WorldBoxTraitsOverlay();
+        private CivicStrainEngine _strainEngine = new CivicStrainEngine();
         private UnitSpamProductionEngine _production;
         private ArsenalCatalog _arsenal;
 
         // Pre-allocated zero-GC render buckets.
         private readonly PatrolRenderTransform[] _transforms = new PatrolRenderTransform[MaxInstancedBucket];
-        private readonly Matrix4x4[] _matrices = new Matrix4x4[MaxInstancedBucket];
         private readonly Dictionary<uint, long> _tollBaseline = new Dictionary<uint, long>();
         private readonly Dictionary<string, string> _quickSpamIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, int> _productionRoutes = new Dictionary<string, int>(StringComparer.Ordinal);
         // [0]=moneyMinor, [1]=steelParts, [2]=fuel, [3]=munitions last credited from the economy.
         private readonly Dictionary<string, long[]> _stockCreditBaseline = new Dictionary<string, long[]>(StringComparer.Ordinal);
+        private readonly LinkedList<PendingSpawnEntry> _pendingSpawns = new LinkedList<PendingSpawnEntry>();
 
         private readonly string _playerPolityKey;
 
@@ -143,9 +150,16 @@ namespace Civis.Metropolis.Mod
             _controller = controller;
             _econBridge = econBridge;
             _facilityBridge = facilityBridge;
+            _tolls = new BorderCheckpointTollEngine();
+            _patrols = new LivingPatrolEngine();
+            _iads = new LayeredIadsEngine();
+            _fireSupport = new FireSupportEngine();
+            _traitsOverlay = new WorldBoxTraitsOverlay();
+            _strainEngine = new CivicStrainEngine();
             _tollBaseline.Clear();
             _productionRoutes.Clear();
             _stockCreditBaseline.Clear();
+            _pendingSpawns.Clear();
             _controlAuthority.ExpireLeases(controller.World.CurrentTick);
             TotalProducedBatches = 0;
             TotalProducedUnitsSpawned = 0;
@@ -213,6 +227,11 @@ namespace Civis.Metropolis.Mod
             ulong formationCounter = 0UL;
             foreach (uint polityId in controller.World.Polities.Keys)
             {
+                if (polityId == 0u)
+                {
+                    continue;
+                }
+
                 formationCounter++;
                 ulong seed = SplitMix64.Next(ref formationCounter) ^ ((ulong)polityId * 0x9E3779B97F4A7C15UL);
                 seed ^= (ulong)(uint)controller.DayCount * 0xD1B54A32D192ED03UL;
@@ -348,7 +367,7 @@ namespace Civis.Metropolis.Mod
 
             var displaced = _strainEngine.Refugees.DistributePending();
             int blackoutBp = _strainEngine.ComputeBlackoutStrainBp();
-            int casualtyBp = Math.Min(10000, (_patrols.ActiveCount * 40) + displaced.StrandedThisTick * 20);
+            int casualtyBp = Math.Min(10000, displaced.StrandedThisTick * 20);
             int taxBp = Math.Min(10000, (int)(_tolls.Checkpoints.Count * 15));
             _strainEngine.WarExhaustion.ApplyStrain(casualtyBp, blackoutBp, taxBp);
             _strainEngine.AssertConservation();
@@ -540,10 +559,6 @@ namespace Civis.Metropolis.Mod
             for (int i = 0; i < count; i++)
             {
                 PatrolRenderTransform t = _transforms[i];
-                var pos = new Vector3(t.X, t.Y, t.Z);
-                var rot = Quaternion.Euler(0f, t.YawRad * Mathf.Rad2Deg, t.BankRad * Mathf.Rad2Deg);
-                var matrix = Matrix4x4.TRS(pos, rot, Vector3.one);
-                _matrices[i] = matrix;
                 _renderBuckets.Add(t);
             }
 
@@ -664,6 +679,7 @@ namespace Civis.Metropolis.Mod
             _arsenal = null;
             _productionRoutes.Clear();
             _stockCreditBaseline.Clear();
+            _pendingSpawns.Clear();
             if (_assetRegistry != null)
             {
                 _assetRegistry.Release();
@@ -697,6 +713,11 @@ namespace Civis.Metropolis.Mod
 
             foreach (uint polityId in controller.World.Polities.Keys)
             {
+                if (polityId == 0u)
+                {
+                    continue;
+                }
+
                 RegisterProductionPolity(polityId);
             }
 
@@ -737,12 +758,17 @@ namespace Civis.Metropolis.Mod
             }
 
             SyncProductionStocks();
+            DrainPendingSpawns();
             foreach (uint polityId in _controller.World.Polities.Keys)
             {
+                if (polityId == 0u)
+                {
+                    continue;
+                }
+
                 string key = GetProductionKey(polityId);
                 try
                 {
-                    ReplenishProductionStock(key, polityId);
                     IReadOnlyList<ProducedBatchEvent> produced = _production.AdvanceDay(key, _controller.DayCount);
                     SpawnProducedBatches(produced);
                 }
@@ -750,121 +776,6 @@ namespace Civis.Metropolis.Mod
                 {
                     _mod.LogWarning(LogPrefix + "AI production advance failed for " + key + ": " + ex.Message);
                 }
-            }
-        }
-
-        /// <summary>
-        /// Credits passive daily steel, fuel and munitions from owned industrial and
-        /// supply facilities. This keeps AI and player arsenals funded between ledger
-        /// income events and removes the permanent "insufficient munitions" stall.
-        /// Only polities with actual production infrastructure receive resupply.
-        /// </summary>
-        private void ReplenishProductionStock(string key, uint polityId)
-        {
-            MaterialEconomyEngine engine = _econBridge != null ? _econBridge.Engine : null;
-            if (engine == null)
-            {
-                return;
-            }
-
-            int industrialSites = 0;
-            int supplySites = 0;
-            foreach (FacilityInstance facility in engine.Facilities.Values)
-            {
-                if (facility.PolityId != polityId || !facility.IsOperational)
-                {
-                    continue;
-                }
-
-                string structureId = facility.StructureId ?? string.Empty;
-                if (structureId.IndexOf("Industrial", StringComparison.OrdinalIgnoreCase) >= 0
-                    || structureId.IndexOf("Arsenal", StringComparison.OrdinalIgnoreCase) >= 0
-                    || structureId.IndexOf("Factory", StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    industrialSites++;
-                }
-                else if (structureId.IndexOf("Depot", StringComparison.OrdinalIgnoreCase) >= 0
-                    || structureId.IndexOf("Port", StringComparison.OrdinalIgnoreCase) >= 0
-                    || structureId.IndexOf("Pier", StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    supplySites++;
-                }
-            }
-
-            // Starter stockpile: even a polity with no facility yet gets a small
-            // foundation resupply so units can be produced on the first training day.
-            if (industrialSites == 0 && supplySites == 0)
-            {
-                supplySites = 1;
-            }
-
-            // IFV anti-stall floor: the player/HQ polity must be able to advance
-            // tracked_ifv even when no facility matches the industrial/supply keywords.
-            // Bound the floor to one site per resource so it stays consistent with the
-            // existing daily rates and ReplenishmentCapPerResource.
-            if (polityId == LivingWorldController.PlayerPolityId)
-            {
-                if (industrialSites < 1)
-                {
-                    industrialSites = 1;
-                }
-
-                if (supplySites < 1)
-                {
-                    supplySites = 1;
-                }
-            }
-
-            // PR #15: passive replenishment must be backed by the authoritative economy.
-            // Grant only what the ledger/inventory snapshot can actually fund, then move the
-            // credit baseline up by the same amount so the mirror cannot double-credit it.
-            long money;
-            int steel;
-            int fuelValue;
-            int munitions;
-            ReadEconomySnapshot(polityId, out money, out steel, out fuelValue, out munitions);
-
-            int fundedSteel = Math.Min(steel, Math.Max(0, industrialSites * UnitSpamProductionEngine.DailySteelPerIndustrialSite
-                + supplySites * UnitSpamProductionEngine.DailySteelPerSupplySite));
-            int fundedFuel = Math.Min(fuelValue, Math.Max(0, industrialSites * UnitSpamProductionEngine.DailyFuelPerIndustrialSite
-                + supplySites * UnitSpamProductionEngine.DailyFuelPerSupplySite));
-            int fundedMunitions = Math.Min(munitions, Math.Max(0, industrialSites * UnitSpamProductionEngine.DailyMunitionsPerIndustrialSite
-                + supplySites * UnitSpamProductionEngine.DailyMunitionsPerSupplySite));
-
-            // ReadEconomySnapshot and ReconcileProductionCosts both operate on the exact
-            // core resource IDs credited by SeedInitialStock. Do NOT credit those same
-            // inventory lots back into world.Inventory here: that created a circular
-            // self-feedback loop where replenishment inflated its own funding snapshot.
-
-            if (fundedSteel <= 0 && fundedFuel <= 0 && fundedMunitions <= 0)
-            {
-                // No available inventory: do not create unbacked production stock.
-                return;
-            }
-
-            PolityResourceStock stock;
-            try
-            {
-                stock = _production.GetStock(key);
-            }
-            catch (KeyNotFoundException)
-            {
-                return;
-            }
-
-            int beforeSteel = stock.SteelParts;
-            int beforeFuel = stock.Fuel;
-            int beforeMunitions = stock.Munitions;
-            _production.ReplenishExact(key, fundedSteel, fundedFuel, fundedMunitions);
-
-            long[] baseline;
-            if (_stockCreditBaseline.TryGetValue(key, out baseline))
-            {
-                // The cap may have credited less than requested. Only mark what was actually
-                // funded so SyncProductionStocks neither double-credits nor loses economy income.
-                baseline[1] += stock.SteelParts - beforeSteel;
-                baseline[2] += stock.Fuel - beforeFuel;
-                baseline[3] += stock.Munitions - beforeMunitions;
             }
         }
 
@@ -918,6 +829,11 @@ namespace Civis.Metropolis.Mod
 
             foreach (uint polityId in _controller.World.Polities.Keys)
             {
+                if (polityId == 0u)
+                {
+                    continue;
+                }
+
                 string key = polityId.ToString(CultureInfo.InvariantCulture);
                 long[] baseline;
                 if (!_stockCreditBaseline.TryGetValue(key, out baseline))
@@ -973,10 +889,35 @@ namespace Civis.Metropolis.Mod
         /// <summary>
         /// Turns completed production batches into live patrol entities anchored at the real HQ site.
         /// Stationary defenses have no mobile patrol representation and are counted as batches only.
+        /// Unspawned units due to the active patrol cap stay queued and drain when slots open up.
         /// </summary>
         private void SpawnProducedBatches(IReadOnlyList<ProducedBatchEvent> batches)
         {
-            if (batches == null)
+            if (batches != null)
+            {
+                for (int i = 0; i < batches.Count; i++)
+                {
+                    ProducedBatchEvent batch = batches[i];
+                    if (batch == null)
+                    {
+                        continue;
+                    }
+
+                    _pendingSpawns.AddLast(new PendingSpawnEntry
+                    {
+                        Batch = batch,
+                        RemainingQty = Math.Max(0, batch.QuantityProduced),
+                        BatchCounted = false
+                    });
+                }
+            }
+
+            DrainPendingSpawns();
+        }
+
+        private void DrainPendingSpawns()
+        {
+            if (_pendingSpawns.Count == 0)
             {
                 return;
             }
@@ -985,15 +926,17 @@ namespace Civis.Metropolis.Mod
                 ? Mathf.Clamp(_mod.Settings.maxActivePatrols, 20, LivingPatrolEngine.MaxAmbientPatrols)
                 : 120;
 
-            for (int i = 0; i < batches.Count; i++)
+            while (_pendingSpawns.Count > 0 && _patrols.ActiveCount < patrolBudget)
             {
-                if (_patrols.ActiveCount >= patrolBudget)
-                {
-                    break;
-                }
+                PendingSpawnEntry entry = _pendingSpawns.First.Value;
+                _pendingSpawns.RemoveFirst();
 
-                ProducedBatchEvent batch = batches[i];
-                TotalProducedBatches++;
+                ProducedBatchEvent batch = entry.Batch;
+                if (!entry.BatchCounted)
+                {
+                    TotalProducedBatches++;
+                    entry.BatchCounted = true;
+                }
 
                 uint polityId;
                 if (!uint.TryParse(batch.PolityId, NumberStyles.None, CultureInfo.InvariantCulture, out polityId) || polityId == 0u)
@@ -1017,7 +960,8 @@ namespace Civis.Metropolis.Mod
 
                 ArsenalUnitDefinition unit = ResolveArsenalUnit(batch.UnitId);
                 int spawned = 0;
-                for (int n = 0; n < Math.Max(0, batch.QuantityProduced); n++)
+                bool spawnFailed = false;
+                for (int n = 0; n < entry.RemainingQty; n++)
                 {
                     if (_patrols.ActiveCount >= patrolBudget)
                     {
@@ -1032,6 +976,7 @@ namespace Civis.Metropolis.Mod
                     catch (Exception ex)
                     {
                         _mod.LogWarning(LogPrefix + "Production spawn skipped for " + batch.UnitId + ": " + ex.Message);
+                        spawnFailed = true;
                         break;
                     }
                 }
@@ -1040,6 +985,14 @@ namespace Civis.Metropolis.Mod
                 if (spawned > 0)
                 {
                     ReconcileProductionCosts(batch, unit, spawned);
+                }
+
+                int remaining = entry.RemainingQty - spawned;
+                if (!spawnFailed && remaining > 0)
+                {
+                    entry.RemainingQty = remaining;
+                    _pendingSpawns.AddFirst(entry);
+                    break;
                 }
             }
         }
@@ -1272,13 +1225,13 @@ namespace Civis.Metropolis.Mod
         private static long GetPolityHqX(LivingWorldController controller, uint polityId)
         {
             Vec3 center = GetPolityHqCenter(controller, polityId);
-            return (long)Math.Round(center.X * 1000.0);
+            return (long)Math.Round(center.X * 100.0);
         }
 
         private static long GetPolityHqZ(LivingWorldController controller, uint polityId)
         {
             Vec3 center = GetPolityHqCenter(controller, polityId);
-            return (long)Math.Round(center.Z * 1000.0);
+            return (long)Math.Round(center.Z * 100.0);
         }
 
         /// <summary>
@@ -1297,7 +1250,7 @@ namespace Civis.Metropolis.Mod
 
             long fallbackX = (polityId % 8u) * CmPerTile * 16L;
             long fallbackZ = (polityId / 8u) * CmPerTile * 16L;
-            return new Vec3((float)(fallbackX / 1000.0), 0f, (float)(fallbackZ / 1000.0));
+            return new Vec3((float)(fallbackX / 100.0), 0f, (float)(fallbackZ / 100.0));
         }
 
         private void SeedAmbientPatrols(LivingWorldController controller)
@@ -1448,8 +1401,8 @@ namespace Civis.Metropolis.Mod
                     }
 
                     Vector3 mid = SGModEdit.PointOn(road, 0.5f);
-                    long dx = (long)Math.Round(mid.x * 1000.0) - xCm;
-                    long dz = (long)Math.Round(mid.z * 1000.0) - zCm;
+                    long dx = (long)Math.Round(mid.x * 100.0) - xCm;
+                    long dz = (long)Math.Round(mid.z * 100.0) - zCm;
                     long distanceSq = dx * dx + dz * dz;
                     if (distanceSq < bestDistanceSq)
                     {
@@ -1544,6 +1497,11 @@ namespace Civis.Metropolis.Mod
 
             foreach (uint polityId in _controller.World.Polities.Keys)
             {
+                if (polityId == 0u)
+                {
+                    continue;
+                }
+
                 bool isPlayer = polityId == LivingWorldController.PlayerPolityId;
                 DelegationProfile effectiveProfile = isPlayer && sandbox.Delegation == DelegationMask.Manual
                     ? DelegationProfile.Selective(false, false, false, MapDifficulty(sandbox.DifficultyTier))
@@ -1638,9 +1596,17 @@ namespace Civis.Metropolis.Mod
             {
                 GeneralDirective directive = plan.GeneralDirectives[i];
                 if (directive == null || directive.Kind != GeneralDirectiveKind.AllocateTaskForce
-                    || string.IsNullOrWhiteSpace(directive.StructureId)
                     || directive.TaskForceUnitsAssigned <= 0)
                 {
+                    continue;
+                }
+
+                string unitId = ResolveTaskForceUnitId(directive.TaskForcePosture);
+                if (string.IsNullOrEmpty(unitId) || _arsenal == null || !_arsenal.TryGetById(unitId, out _))
+                {
+                    _mod.LogWarning(LogPrefix + "Delegation task force posture '"
+                        + directive.TaskForcePosture + "' resolved to missing arsenal id '"
+                        + (unitId ?? string.Empty) + "'.");
                     continue;
                 }
 
@@ -1649,13 +1615,13 @@ namespace Civis.Metropolis.Mod
                 {
                     try
                     {
-                        _production.EnqueueOrder(key, directive.StructureId, (int)hqX, (int)hqZ, false);
+                        _production.EnqueueOrder(key, unitId, (int)hqX, (int)hqZ, false);
                         queued++;
                     }
                     catch (Exception ex)
                     {
                         _mod.LogWarning(LogPrefix + "Delegation production order skipped for "
-                            + directive.StructureId + ": " + ex.Message);
+                            + unitId + ": " + ex.Message);
                         break;
                     }
                 }
@@ -1666,6 +1632,25 @@ namespace Civis.Metropolis.Mod
                 _mod.Log(LogPrefix + "Delegation plan for " + plan.PolityId + " queued " + queued
                     + " production units (" + (plan.ExecutedHats == null ? 0 : plan.ExecutedHats.Count)
                     + " hats); budgetVerified=" + plan.ZeroCheatBudgetVerified + ".");
+            }
+        }
+
+        private static string ResolveTaskForceUnitId(TaskForcePosture posture)
+        {
+            switch (posture)
+            {
+                case TaskForcePosture.PerimeterGuard:
+                    return "rifle_squad";
+                case TaskForcePosture.LayeredAirDefense:
+                    return "mobile_medium_sam_tel";
+                case TaskForcePosture.CounterBatteryFire:
+                    return "spg_howitzer_155mm";
+                case TaskForcePosture.CombinedArmsAssault:
+                    return "main_battle_tank";
+                case TaskForcePosture.CoastalInterdiction:
+                    return "fast_patrol_boat";
+                default:
+                    return null;
             }
         }
 
