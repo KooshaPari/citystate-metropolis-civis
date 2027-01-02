@@ -24,6 +24,9 @@ namespace Civis.Metropolis.Tests
             run("V073_ContinuousPostStage4GrowthAndScaledSiteCap", () => TestContinuousGrowth(repoRoot));
             run("PR15_ContinuousGrowth_BuiltHqBlocksIncrementsExactlyOnce", () => TestContinuousGrowthHqBlockCount(repoRoot));
             run("PR15_OverlapRejectedBeforeOldestBuildingEvicted", TestBuildingCapOverlap);
+            run("V082_BuildingCapEvictsOldestNonCorePreservesHqIndex0", TestBuildingCapPreservesCoreAnchor);
+            run("V082_UnmarkSiteBuiltAllowsRetry", TestUnmarkSiteBuiltAllowsRetry);
+            run("V082_ContinuousGrowthRespectsRoadSegmentCap", () => TestContinuousGrowthRespectsRoadSegmentCap(repoRoot));
             run("M15_MapModesAndDescribeTileAt_AllModesAndHoverStrings", () => TestMapModesAndDescribeTileAt(repoRoot));
             run("M15_SaveCodec_RoundTripSettlementStates_PreventsDuplicateCamps_AndM1Compat", () => TestSaveCodecM15RoundTripAndCompat(repoRoot));
             run("M15_DefectInjection_TerritoryGateAndSettlementCaps", () => TestDefectInjectionM15(repoRoot));
@@ -349,8 +352,16 @@ namespace Civis.Metropolis.Tests
             PolityState neighbor = ctrl.World.Polities[2u];
             PolitySettlementState state = ctrl.SettlementStates[2u];
             state.DevelopmentStage = 4;
-            state.BuiltHqBlocks = 2;
+            state.BuiltHqBlocks = 4;
             state.LastExpansionDay = 0;
+            // Ensure Priority D (tile claiming + arterial push) does not exhaust all 112 road
+            // segments before Step 9 continuous growth can run under the enforced cap.
+            while (neighbor.OwnedTiles.Count < PolityDevelopmentEngine.MaxOwnedTilesPerPolity)
+            {
+                neighbor.OwnedTiles.Add(new TileCoord(
+                    100 + neighbor.OwnedTiles.Count,
+                    100));
+            }
             ctrl.World.Ledger.Post("polity:2", "cash", "revenue", 50000000L, "v073_growth_grant", ctrl.World.CurrentTick);
             neighbor.TreasuryMinor = ctrl.World.Ledger.Balance("polity:2", "cash");
 
@@ -381,6 +392,9 @@ namespace Civis.Metropolis.Tests
                 + " edges=" + state.RoadGraph.EdgeCount
                 + " last=" + state.LastExpansionDay
                 + " treasury=" + neighbor.TreasuryMinor);
+
+            Assert(state.RoadGraph.EdgeCount <= PolityDevelopmentEngine.ResolveRoadSegmentCap(neighbor),
+                "Continuous growth must never exceed ResolveRoadSegmentCap.");
 
             int siteCap = PolityDevelopmentEngine.ResolveSiteCap(neighbor);
             Assert(siteCap >= PolityDevelopmentEngine.MaxSitesPerPolity,
@@ -413,13 +427,100 @@ namespace Civis.Metropolis.Tests
                 "An overlapping candidate must never evict the oldest valid building.");
             Assert(order.BuildingPlacements.Count == 0, "A rejected candidate must not reach the build order.");
 
-            // A valid candidate at cap must still recycle the oldest ring entry.
+            // A valid candidate at cap must still recycle the oldest non-core entry while preserving index 0.
             PolityDevelopmentEngine.AddBuildingIfUnderCap(order, state,
                 new PlannedBuildingPlacement(0f, 500f, 0f, 2, 2, 2, BuildingStyleKind.Industrial));
             Assert(state.BuiltBuildings.Count == beforeCount && order.BuildingPlacements.Count == 1,
-                "A valid candidate at cap must be placed by evicting exactly one oldest entry.");
+                "A valid candidate at cap must be placed by evicting exactly one oldest non-core entry.");
+            Assert(state.BuiltBuildings[0].X == oldest.X && state.BuiltBuildings[0].Z == oldest.Z,
+                "A valid candidate at cap must never evict index 0 (starter HQ/core anchor).");
             Assert(state.BuiltBuildings[state.BuiltBuildings.Count - 1].Z == 500f,
                 "The valid candidate must be appended to the density ledger.");
+        }
+
+        private static void TestBuildingCapPreservesCoreAnchor()
+        {
+            var state = new PolitySettlementState { PolityId = 3u };
+            var order = new SettlementBuildOrder { PolityId = 3u };
+            var core = new PlannedBuildingPlacement(0f, 0f, 0f, 3, 2, 4, BuildingStyleKind.CivicHq);
+            state.BuiltBuildings.Add(core);
+            for (int i = 1; i < PolityDevelopmentEngine.MaxBuildingsPerPolity; i++)
+            {
+                state.BuiltBuildings.Add(new PlannedBuildingPlacement(i * 60f, 0f, 0f, 2, 2, 2, BuildingStyleKind.Residential));
+            }
+
+            float secondX = state.BuiltBuildings[1].X;
+            float thirdX = state.BuiltBuildings[2].X;
+            PolityDevelopmentEngine.AddBuildingIfUnderCap(order, state,
+                new PlannedBuildingPlacement(0f, 600f, 0f, 2, 2, 2, BuildingStyleKind.Industrial));
+
+            Assert(state.BuiltBuildings.Count == PolityDevelopmentEngine.MaxBuildingsPerPolity,
+                "Count must stay at MaxBuildingsPerPolity after non-core eviction.");
+            Assert(state.BuiltBuildings[0].X == core.X && state.BuiltBuildings[0].Z == core.Z,
+                "Starter HQ/core anchor at index 0 must never be evicted.");
+            Assert(state.BuiltBuildings[1].X == thirdX && state.BuiltBuildings[1].X != secondX,
+                "Oldest non-core building at index 1 must be evicted when at cap.");
+        }
+
+        private static void TestUnmarkSiteBuiltAllowsRetry()
+        {
+            var state = new PolitySettlementState { PolityId = 4u };
+            state.MarkSiteBuilt(42u);
+            Assert(state.HasBuiltSite(42u), "MarkSiteBuilt must record the site id.");
+            state.UnmarkSiteBuilt(42u);
+            Assert(!state.HasBuiltSite(42u), "UnmarkSiteBuilt must clear the site id so retry is possible.");
+            // Idempotent when called again.
+            state.UnmarkSiteBuilt(42u);
+            Assert(!state.HasBuiltSite(42u), "Repeated UnmarkSiteBuilt must remain safe.");
+        }
+
+        private static void TestContinuousGrowthRespectsRoadSegmentCap(string repoRoot)
+        {
+            ModernDataPack pack = ModernPackLoader.LoadFromModRoot(repoRoot);
+            var ctrl = new LivingWorldController();
+            ctrl.InitializeNewWorld(MapBoundsSnapshot.VanillaFallback(), pack, seed: 4082UL, cityId: "v082-growth-cap");
+            ctrl.DrainPendingBuildOrders();
+
+            for (int day = 0; day < 5; day++)
+            {
+                ctrl.AdvanceDay();
+            }
+            ctrl.DrainPendingBuildOrders();
+
+            PolityState polity = ctrl.World.Polities[2u];
+            PolitySettlementState state = ctrl.SettlementStates[2u];
+            state.DevelopmentStage = 4;
+            state.BuiltRoadSpurs = 0;
+
+            // Fill road graph edges until we hit the resolved road segment cap.
+            // Using a fresh growth loop bounded so it terminates quickly.
+            int guard = 0;
+            while (guard < 200)
+            {
+                SettlementBuildOrder g = PolityDevelopmentEngine.EmitContinuousGrowthOrder(
+                    ctrl.World, ctrl.Grid, polity, state);
+                if (g == null)
+                {
+                    break;
+                }
+                guard++;
+            }
+
+            SettlementBuildOrder capped = PolityDevelopmentEngine.EmitContinuousGrowthOrder(
+                ctrl.World, ctrl.Grid, polity, state);
+            Assert(capped == null,
+                "EmitContinuousGrowthOrder must return null once road segment cap or grid limit is reached.");
+
+            // Ensure LastExpansionDay advances on null growth so daily tick does not churn.
+            state.BuiltRoadSpurs = 0;
+            state.LastExpansionDay = -100;
+            int testDay = 50;
+            PolityDevelopmentEngine.AdvancePolityDevelopmentDay(
+                ctrl.World, ctrl.Grid, new Dictionary<uint, PolitySettlementState>(ctrl.SettlementStates),
+                new GodSandboxSettings { AiAutonomyEnabled = true, AiExpansionCadenceDays = 1 },
+                testDay);
+            Assert(state.LastExpansionDay == testDay,
+                "AdvancePolityDevelopmentDay must advance LastExpansionDay even when continuous growth returns null.");
         }
 
         private static void TestContinuousGrowthHqBlockCount(string repoRoot)

@@ -191,6 +191,29 @@ namespace Civis.Metropolis.Mod.HarmonyShims
             }
         }
 
+        public static void Uninstall()
+        {
+            if (!_installed || _harmony == null)
+            {
+                return;
+            }
+
+            try
+            {
+                _harmony.UnpatchAll(HarmonyId);
+            }
+            catch
+            {
+                // Ignore during shutdown
+            }
+
+            _harmony = null;
+            _installed = false;
+            _activeParcelSlot = ServiceType.None;
+            _mod = null;
+            StatusSummary = "Uninstalled";
+        }
+
         private static bool PatchMethod(
             Type targetType,
             string methodName,
@@ -408,6 +431,7 @@ namespace Civis.Metropolis.Mod.HarmonyShims
                 if (same)
                 {
                     __instance.CloseTools();
+                    toolbar.SetCivisSubBarActive(false);
                     return false;
                 }
 
